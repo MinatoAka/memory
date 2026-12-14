@@ -32,6 +32,18 @@ sesi-sesi tidak mengulang penemuan yang sama.
   proyek yang khusus untuk kerja panjang), `enabled: false` mematikan
   plugin total.
 
+### Auto-recall di awal sesi
+
+Terpisah dari visibilitas tool: pada request pertama tiap sesi, hook
+`context` menyuntikkan paket memori awal ke system prompt — handoff
+terakhir (goal, keputusan, langkah berikutnya, pitfalls) plus sampai
+5 memori paling relevan dengan teks tugas pertama itu, dibatasi
+maks. 1800 karakter. Penyuntikan terjadi **sekali per sesi** dan
+diulang setelah compaction mengosongkan konteks. Ini yang membuat
+sesi baru mulai dari "kita sampai di sini" tanpa model harus memanggil
+`memory_context` dulu. Matikan dengan `"autoRecall": false` bila
+tidak ingin suntikan otomatis apa pun.
+
 ## Tool
 
 ### `memory_record` `{key, content, tags?}` → `{ok, key, replaced, total}`
@@ -115,7 +127,7 @@ sampai mode memori aktif (lihat Mode on/off di atas).
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    { "package": "/home/kamu/memory", "options": { "enabled": true, "forceOn": false, "budgetTokens": 120000, "autoCompact": false } }
+    { "package": "/home/kamu/memory", "options": { "enabled": true, "forceOn": false, "budgetTokens": 120000, "autoCompact": false, "autoRecall": true } }
   ]
 }
 ```
@@ -126,6 +138,7 @@ sampai mode memori aktif (lihat Mode on/off di atas).
 | `forceOn` | `false` | `true` = tool selalu tampil tanpa deteksi niat |
 | `budgetTokens` | `120000` | Anggaran estimasi konteks untuk `memory_budget` (dan ambang `autoCompact`) |
 | `autoCompact` | `false` | `true` = hook meminta compaction sesi saat estimasi melewati `budgetTokens` (maks. sekali semenit per sesi) — default mati karena compaction adalah aksi sesi yang besar |
+| `autoRecall` | `true` | `false` = tidak ada suntikan handoff/memori otomatis di awal sesi (tool-nya tetap bisa dipanggil manual) |
 
 Atau pakai installer (folder plugins global terdeteksi otomatis):
 

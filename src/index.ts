@@ -21,6 +21,7 @@ export interface MemoryOptions {
   forceOn: boolean
   budgetTokens: number
   autoCompact: boolean
+  autoRecall: boolean
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): MemoryOptions {
@@ -34,7 +35,30 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Memory
     forceOn: o.forceOn === true,
     budgetTokens: budget,
     autoCompact: o.autoCompact === true,
+    autoRecall: o.autoRecall !== false,
   }
+}
+
+/** Susun teks auto-recall awal sesi dari handoff + recall relevan (dibatasi ukuran). */
+export function buildAutoRecallText(root: string, query: string): string {
+  const parts: string[] = []
+  const handoff = loadHandoff(root)
+  if (handoff) {
+    const lines = [`Handoff terakhir (${handoff.savedAt}): ${handoff.goal}`]
+    if (handoff.decisions.length) lines.push(`Keputusan: ${handoff.decisions.join(" | ")}`)
+    if (handoff.next.length) lines.push(`Langkah berikutnya: ${handoff.next.join(" | ")}`)
+    if (handoff.pitfalls.length) lines.push(`Pitfalls: ${handoff.pitfalls.join(" | ")}`)
+    parts.push(lines.join("\n"))
+  }
+  const entries = loadEntries(root)
+  const recalled = query ? recallEntries(entries, query, 5) : []
+  if (recalled.length) {
+    parts.push(
+      ["Ingatan relevan:", ...recalled.map((s) => `- [${s.entry.key}] ${truncate(s.entry.content, 300)}`)].join("\n"),
+    )
+  }
+  const text = parts.join("\n\n")
+  return text ? `<memory>\n${truncate(text, 1800)}\n</memory>` : ""
 }
 
 const MEMORY_INTENT =
@@ -83,6 +107,7 @@ interface State {
   activeSessions: Map<string, boolean>
   budgetBySession: Map<string, BudgetEstimate>
   compactRequestedAt: Map<string, number>
+  recalledSessions: Set<string>
   storage?: {
     get?: (key: string) => Promise<unknown>
     set?: (key: string, value: unknown) => Promise<unknown>
@@ -328,6 +353,7 @@ export default Plugin.define({
       activeSessions: new Map(),
       budgetBySession: new Map(),
       compactRequestedAt: new Map(),
+      recalledSessions: new Set(),
       storage: (ctx as any).storage,
     }
 
@@ -388,6 +414,19 @@ export default Plugin.define({
             }
           } catch {}
 
+          // Auto-recall awal sesi: suntikkan handoff + memori relevan
+          // sekali per sesi (diulang setelah compaction mengosongkan sesi).
+          if (options.autoRecall && sessionID && !state.recalledSessions.has(sessionID)) {
+            state.recalledSessions.add(sessionID)
+            try {
+              const query = extractLatestUserText(event.messages)
+              const text = buildAutoRecallText(state.root, query)
+              if (text && Array.isArray(event.system)) {
+                event.system.push({ type: "text", text })
+              }
+            } catch {}
+          }
+
           let active = await isActive(sessionID)
           if (!active) {
             const text = extractLatestUserText(event.messages)
@@ -406,6 +445,15 @@ export default Plugin.define({
     } catch (err) {
       console.error("[memory] pendaftaran hook context dilewati:", err)
     }
+
+    // Compaction mengosongkan konteks sesi — izinkan auto-recall menyuntik ulang.
+    try {
+      if (typeof ctx.session?.hook === "function") {
+        await ctx.session.hook("compaction", async (event: any) => {
+          state.recalledSessions.delete(String(event.sessionID ?? ""))
+        })
+      }
+    } catch {}
 
     try {
       if (typeof ctx.command?.transform === "function") {

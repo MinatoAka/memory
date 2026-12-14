@@ -41,8 +41,16 @@ tiga hal pada setiap agent-loop request:
    snapshot request tidak dikirim sebagai skema ke model.
 
 Slash command `/memory-on` / `/memory-off` menulis status sesi yang
- sama lalu mengirim prompt penanda lewat `ctx.session.prompt`,
+sama lalu mengirim prompt penanda lewat `ctx.session.prompt`,
 sehingga request berikutnya langsung mengikuti status baru.
+
+Auto-recall berjalan di hook yang sama: pada request pertama per sesi
+(flag per sesi di memori proses), `buildAutoRecallText` menyusun
+handoff terakhir + recall teratas berdasarkan teks user terakhir
+(maks. 1800 char) dan mendorongnya sebagai system part `<memory>`.
+Hook `compaction` menghapus flag sesi itu, sehingga setelah
+compaction suntikan terjadi lagi pada request berikutnya. Opsi
+`autoRecall: false` mematikan suntikan ini tanpa mematikan tool-nya.
 
 ## Format penyimpanan (sengaja bukan SQLite)
 

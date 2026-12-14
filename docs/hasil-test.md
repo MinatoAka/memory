@@ -17,9 +17,9 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 11
+ℹ tests 13
 ℹ suites 4
-ℹ pass 11
+ℹ pass 13
 ℹ fail 0
 ```
 
@@ -29,7 +29,7 @@ Typecheck (`tsc --noEmit`): bersih, tanpa error.
 
 | Suite | Isi |
 |---|---|
-| `wiring + auto on/off` | Enam tool `memory_*` + dua slash command terdaftar; opsi default (`enabled` on, `forceOn` off, budget 120000); deteksi niat memori Indonesia/Inggris; ekstraksi teks user terakhir dari berbagai bentuk pesan; hook context menyembunyikan tool pada prompt coding, memunculkannya pada prompt memori dan menempelkannya per sesi (sesi lain tetap tersembunyi); anggaran konteks sesi tercatat dari hook dan terbaca `memory_budget`; `/memory-off`→`/memory-on` membalik status sesi; `forceOn` selalu menampilkan |
+| `wiring + auto on/off` | Enam tool `memory_*` + dua slash command terdaftar; opsi default (`enabled` on, `forceOn` off, budget 120000); deteksi niat memori Indonesia/Inggris; ekstraksi teks user terakhir dari berbagai bentuk pesan; hook context menyembunyikan tool pada prompt coding, memunculkannya pada prompt memori dan menempelkannya per sesi (sesi lain tetap tersembunyi); anggaran konteks sesi tercatat dari hook dan terbaca `memory_budget`; `/memory-off`→`/memory-on` membalik status sesi; `forceOn` selalu menampilkan; auto-recall awal sesi menyuntikkan handoff + memori relevan sekali per sesi, diulang setelah compaction, dan mati dengan `autoRecall: false` |
 | `record + recall` | Record menyimpan per slug kunci, replace pada kunci yang sama dengan total stabil, dan isi benar-benar tertulis di `memories.jsonl`; konten pendek, key tak valid, dan konten berpola secret ditolak tanpa nilai yang bocor ke balasan; recall mengembalikan entri paling relevan lebih dulu, menandai `uses`/`lastUsedAt` di disk, dan unit murni tokenize/skor/secret-detector benar |
 | `handoff + context pack` | Handoff tersimpan utuh; `memory_context` menggabungkan handoff + memori relevan dengan estimasi token, dan tetap berfungsi (tanpa handoff) dari recall saja; goal terlalu pendek ditolak |
 | `prune` | Entri usang dan duplikat konten terlaporkan sebagai kandidat tanpa penghapusan; dengan `confirm: true` tepat kandidatnya yang hilang, entri segar utuh |

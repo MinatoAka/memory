@@ -142,6 +142,51 @@ describe("wiring + auto on/off", () => {
     assert.ok(on.tools.memory_recall)
     assert.ok(prompts.some((p) => String(p.text).includes("Mode memori aktif")))
   })
+
+  test("auto-recall: handoff+memori relevan disuntik sekali di awal sesi, diulang setelah compaction", async () => {
+    const root = tempRoot()
+    const { hooks, call } = await loadPlugin(root)
+    await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB untuk metadata plugin." })
+    await call("memory_handoff", { goal: "Selesaikan plugin memory", next: ["tulis docs"], pitfalls: ["cache modul basi"] })
+    const mk = (sessionID: string, text: string) => ({
+      sessionID,
+      system: [] as any[],
+      tools: {},
+      messages: [{ role: "user", content: [{ type: "text", text }] }],
+    })
+    const first = mk("sA", "kerjakan tugas database plugin")
+    await hooks.context(first)
+    assert.equal(first.system.length, 1)
+    assert.match(first.system[0].text, /<memory>/)
+    assert.match(first.system[0].text, /db-choice/)
+    assert.match(first.system[0].text, /Handoff terakhir/)
+
+    const second = mk("sA", "lanjutkan")
+    await hooks.context(second)
+    assert.equal(second.system.length, 0)
+
+    assert.equal(typeof hooks.compaction, "function")
+    await hooks.compaction({ sessionID: "sA" })
+    const third = mk("sA", "kerjakan tugas database plugin")
+    await hooks.context(third)
+    assert.equal(third.system.length, 1)
+  })
+
+  test("autoRecall:false menonaktifkan suntikan awal sesi", async () => {
+    const root = tempRoot()
+    const { hooks, call } = await loadPlugin(root, { autoRecall: false })
+    await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB untuk metadata." })
+    const ev: any = {
+      sessionID: "sB",
+      system: [],
+      tools: {},
+      messages: [{ role: "user", content: "tugas database" }],
+    }
+    await hooks.context(ev)
+    assert.equal(ev.system.length, 0)
+    assert.equal(resolveOptions({}).autoRecall, true)
+    assert.equal(resolveOptions({ autoRecall: false }).autoRecall, false)
+  })
 })
 
 describe("record + recall", () => {

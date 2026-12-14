@@ -1,5 +1,15 @@
 # Troubleshooting Memory
 
+## Auto-recall tidak menyuntik apa pun di awal sesi
+
+Suntikan hanya terjadi bila ada isinya: handoff tersimpan atau
+memori yang cocok dengan kata tugas pertamamu. Bank kosong dan
+query tak bertema memori menghasilkan suntikan kosong (dan sesi itu
+ditandai sudah dicoba). Penyebab lain: opsi `"autoRecall": false`
+di config-mu, atau plugin mati (`enabled: false`). Untuk konteks
+manual kapan pun, `memory_context` selalu bisa dipanggil langsung
+setelah mode aktif.
+
 ## Tool memory_* tidak muncul di sesi
 
 Itu perilaku default-nya (tersembunyi sampai mode memori aktif).
