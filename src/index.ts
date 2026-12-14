@@ -4,6 +4,7 @@ import {
   loadEntriesFor,
   loadHandoff,
   looksLikeSecret,
+  pruneCompactionSummaries,
   recallEntries,
   saveEntriesFor,
   saveHandoff,
@@ -23,6 +24,8 @@ export interface MemoryOptions {
   budgetTokens: number
   autoCompact: boolean
   autoRecall: boolean
+  /** Pangkas ringkasan compaction panjang di context hook (detail awet hidup di memory). */
+  pruneSummary: boolean
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): MemoryOptions {
@@ -37,6 +40,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Memory
     budgetTokens: budget,
     autoCompact: o.autoCompact === true,
     autoRecall: o.autoRecall !== false,
+    pruneSummary: o.pruneSummary !== false,
   }
 }
 
@@ -477,6 +481,14 @@ export default Plugin.define({
       if (typeof ctx.session?.hook === "function") {
         await ctx.session.hook("context", async (event: any) => {
           const sessionID = String(event.sessionID ?? "")
+          // Auto-prune ringkasan compaction panjang: detail awetnya
+          // sudah hidup di memory (handoff + recall), summary di
+          // request cukup versi tipisnya. DB sesi tidak disentuh.
+          if (options.pruneSummary) {
+            try {
+              pruneCompactionSummaries(event.messages)
+            } catch {}
+          }
 
           // Auto-recall awal sesi: suntikkan handoff + memori relevan
           // sekali per sesi (diulang setelah compaction mengosongkan sesi).

@@ -198,6 +198,62 @@ export function recallEntries(entries: MemoryEntry[], query: string, limit: numb
 // --- estimasi token ------------------------------------------------------------
 
 /** Estimasi token kasar: CJK ~1 token/char, sisanya ~4 char/token. */
+/**
+ * Auto-prune ringkasan compaction: summary panjang adalah duplikasi
+ * dari apa yang sudah hidup awet di memory plugin (handoff +
+ * recall otomatis), jadi yang dikirim ke model cukup versi tipisnya
+ * (Objective + awal Next Move + catatan). DB sesi tidak disentuh —
+ * pemangkasan terjadi di request context hook saja.
+ */
+export const COMPACTION_SUMMARY_MAX_CHARS = 1800
+
+export function pruneCompactionSummaryText(text: string): string {
+  if (text.length <= COMPACTION_SUMMARY_MAX_CHARS) return text
+  const trimmed = text.trimStart()
+  if (!trimmed.startsWith("## Objective")) return text
+  let head = trimmed.slice(0, 1200)
+  const lastNewline = head.lastIndexOf("\n")
+  if (lastNewline > 400) head = head.slice(0, lastNewline)
+  return `${head}\n\n[Ringkasan compaction lama dipangkas otomatis oleh plugin memory — detail awet ada di memory global/project dan git history.]`
+}
+
+/** Pangkas semua string ringkasan compaction di dalam messages (mutasi in-place). Kembalikan jumlah yang dipangkas. */
+export function pruneCompactionSummaries(messages: unknown): number {
+  let count = 0
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i]
+        if (typeof item === "string") {
+          const pruned = pruneCompactionSummaryText(item)
+          if (pruned !== item) {
+            value[i] = pruned
+            count++
+          }
+        } else {
+          walk(item)
+        }
+      }
+      return
+    }
+    if (value && typeof value === "object") {
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (typeof v === "string") {
+          const pruned = pruneCompactionSummaryText(v)
+          if (pruned !== v) {
+            ;(value as Record<string, unknown>)[k] = pruned
+            count++
+          }
+        } else {
+          walk(v)
+        }
+      }
+    }
+  }
+  walk(messages)
+  return count
+}
+
 export function estimateTokens(text: string): number {
   if (!text) return 0
   const cjk = text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g)?.length ?? 0

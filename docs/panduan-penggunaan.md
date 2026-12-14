@@ -44,6 +44,17 @@ sesi baru mulai dari "kita sampai di sini" tanpa model harus memanggil
 `memory_context` dulu. Matikan dengan `"autoRecall": false` bila
 tidak ingin suntikan otomatis apa pun.
 
+### Auto-prune ringkasan compaction
+
+Hook `context` yang sama memangkas teks ringkasan compaction
+(`## Objective` yang panjang) sebelum request dikirim: versi yang
+terkirim ke model dipotong sampai ~1.800 karakter dengan catatan
+bahwa detail awet hidup di memory — karena duplikasi summary panjang
+dengan bank memory hanya membakar window dan bisa mentok output
+limit saat compaction berikutnya. Record compaction di database
+sesi tidak disentuh; pemangkasan hanya terjadi di request yang
+sedang disusun. Matikan dengan `"pruneSummary": false`.
+
 ## Tool
 
 ### `memory_record` `{key, content, tags?, scope?}` → `{ok, key, scope, replaced, total}`
@@ -151,6 +162,7 @@ sampai mode memori aktif (lihat Mode on/off di atas).
 | `budgetTokens` | `120000` | Anggaran estimasi konteks untuk `memory_budget` (dan ambang `autoCompact`) |
 | `autoCompact` | `false` | `true` = hook meminta compaction sesi saat estimasi melewati `budgetTokens` (maks. sekali semenit per sesi) — default mati karena compaction adalah aksi sesi yang besar |
 | `autoRecall` | `true` | `false` = tidak ada suntikan handoff/memori otomatis di awal sesi (tool-nya tetap bisa dipanggil manual) |
+| `pruneSummary` | `true` | `false` = ringkasan compaction diteruskan apa adanya; default `true` memangkasnya di context hook (detail awet ada di memory) |
 
 Atau pakai installer (folder plugins global terdeteksi otomatis):
 

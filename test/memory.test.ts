@@ -4,13 +4,20 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import plugin, { detectMemoryIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { loadEntries, loadEntriesFor, looksLikeSecret, recallEntries, saveEntries, saveEntriesFor, tokenize } from "../src/memory.ts"
+import { loadEntries, loadEntriesFor, looksLikeSecret, pruneCompactionSummaries, pruneCompactionSummaryText, recallEntries, saveEntries, saveEntriesFor, tokenize } from "../src/memory.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "memory-test-"))
 }
 
 async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
+  // Isolasi bank global: test biasa tidak boleh membaca memory global
+  // asli mesin ini (isinya kini hidup). Test scope global memakai
+  // withTempHome sendiri — HOME temp mereka dipertahankan.
+  if (!(process.env.HOME ?? "").startsWith(os.tmpdir())) {
+    process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "memory-test-home-"))
+    delete process.env.XDG_CONFIG_HOME
+  }
   const defs = new Map<string, any>()
   const commands = new Map<string, any>()
   const hooks: Record<string, any> = {}
@@ -193,6 +200,47 @@ describe("wiring + auto on/off", () => {
     assert.equal(ev.system.length, 1)
     const closing = ev.system[0].text.match(/<\/memory>/g) ?? []
     assert.equal(closing.length, 1)
+  })
+
+  test("prune ringkasan compaction: hanya teks ## Objective panjang yang dipangkas", () => {
+    const longSummary = "## Objective\n- lagu lama\n" + "detail keputusan dan file usang\n".repeat(400)
+    const pruned = pruneCompactionSummaryText(longSummary)
+    assert.ok(pruned.length <= 1800 + 200, `pruned=${pruned.length}`)
+    assert.match(pruned, /^## Objective/)
+    assert.match(pruned, /dipangkas otomatis oleh plugin memory/)
+    // Teks panjang non-compaction tidak disentuh.
+    const plain = "bukan ringkasan " + "x".repeat(5000)
+    assert.equal(pruneCompactionSummaryText(plain), plain)
+    // Ringkasan pendek tidak disentuh.
+    const short = "## Objective\n- singkat saja"
+    assert.equal(pruneCompactionSummaryText(short), short)
+
+    const messages: any[] = [
+      { role: "user", content: [{ type: "text", text: longSummary }] },
+      { role: "assistant", content: plain },
+    ]
+    assert.equal(pruneCompactionSummaries(messages), 1)
+    assert.ok(messages[0].content[0].text.length < 2000)
+    assert.equal(messages[1].content, plain)
+  })
+
+  test("context hook memangkas ringkasan compaction panjang sebelum request", async () => {
+    const root = tempRoot()
+    const { hooks } = await loadPlugin(root)
+    const longSummary = "## Objective\n- tujuan awal sesi panjang\n" + "langkah lama ".repeat(600)
+    const ev: any = {
+      sessionID: "sPrune",
+      system: [],
+      tools: {},
+      messages: [
+        { role: "user", content: [{ type: "text", text: longSummary }] },
+        { role: "user", content: [{ type: "text", text: "lanjutkan pekerjaan terakhir" }] },
+      ],
+    }
+    await hooks.context(ev)
+    const firstText = ev.messages[0].content[0].text as string
+    assert.ok(firstText.length < 2000, `len=${firstText.length}`)
+    assert.match(firstText, /dipangkas otomatis/)
   })
 
   test("autoRecall:false menonaktifkan suntikan awal sesi", async () => {
