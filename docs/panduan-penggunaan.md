@@ -1,0 +1,137 @@
+# Panduan Penggunaan Memory Tools
+
+Dokumentasi lengkap plugin **memory** untuk OpenCode. Ringkasannya ada di
+[README.md](../README.md).
+
+## Konsep: dua lapis ingatan
+
+| | `AGENTS.md` (bawaan OpenCode) | Plugin memory |
+|---|---|---|
+| Isi | Aturan main proyek yang **stabil**: konvensi, cara test, larangan | Pengetahuan yang **berubah**: keputusan sesi, progres, gotcha terbaru |
+| Kapan dibaca | Otomatis tiap sesi, seluruhnya | Hanya saat recall relevan dengan tugas |
+| Sifat | Kontrak resmi proyek, di-commit, di-review manusia | Catatan kerja agent, ada umur pakainya, di-prune |
+| Tanpa plugin? | Tetap bekerja di agent mana pun | — |
+
+Jadi `AGENTS.md` **tidak digantikan** — ia dibuat ramping sebagai
+standing orders, dan detail dinamisnya tinggal di memori yang ditarik
+on-demand. Tanpa plugin pun proyek tetap terarah; dengan plugin,
+sesi-sesi tidak mengulang penemuan yang sama.
+
+## Mode on/off otomatis
+
+- Plugin termuat seperti biasa, tetapi hook `context` mencabut semua
+  tool `memory_*` dari request model selama sesi belum dalam mode
+  memori. Nol beban skema saat coding biasa.
+- **Otomatis menyala** begitu pesan user terakhir mengandung niat
+  memori: *memory, memori, ingat, recall, handoff, serah terima,
+  lanjutkan sesi, sesi sebelumnya, session summary, konteks sesi*.
+  Status menempel per sesi (memori + storage plugin).
+- **Manual**: `/memory-on` menyalakan paksa sesi ini, `/memory-off`
+  mematikannya.
+- **Config**: `forceOn: true` membuatnya selalu tampil (mis. di config
+  proyek yang khusus untuk kerja panjang), `enabled: false` mematikan
+  plugin total.
+
+## Tool
+
+### `memory_record` `{key, content, tags?}` → `{ok, key, replaced, total}`
+
+Menyimpan satu pengetahuan atomik per slug kunci (huruf kecil
+`[a-z0-9-_:.]`, maks. 80 char). Content wajib 10–2000 karakter —
+ringkas jadi pengetahuan, bukan dump. Kunci yang sama menimpa entri
+lama (`replaced: true`) dan mempertahankan `createdAt`/`uses`-nya.
+Konten yang terlihat seperti kredensial (private key, token API,
+assignment `password=`/`api_key=` ber-quote, URL berkredensial)
+**ditolak tanpa menyimpan apa pun** dan nilainya tidak pernah ikut
+ke pesan error. Tersimpan di `.agent-memory/memories.jsonl`.
+
+### `memory_recall` `{query, limit?}` → `{ok, total, results:[{key,tags,score,updated_at,content}]}`
+
+Mencari entri bank berdasarkan kata kunci query (tokenisasi +
+stopword ID/EN dibuang): skor dari kecocokan nama kunci (paling
+berat), tag, dan kemunculan kata di isi. Hanya yang relevan yang
+kembali (maks. 10, default 5), masing-masing terpotong 400 karakter —
+seluruh bank tidak pernah ikut ke konteks. Entri yang ter-recall
+ditandai `uses` bertambah dan `lastUsedAt` diperbarui, bahan baku
+`memory_prune` sesudahnya. Urutan: skor turun, lalu nama kunci.
+
+### `memory_handoff` `{goal, done?, decisions?, files?, next?, pitfalls?}`
+
+Menyimpan ringkasan akhir sesi yang terstruktur ke
+`.agent-memory/handoff.json` (menimpa handoff sebelumnya): tujuan,
+yang selesai, keputusan beserta alasannya, file yang disentuh,
+langkah berikutnya, dan jebakan. `goal` wajib ≥10 karakter.
+Format tetap inilah yang membuat sambungan sesi berikutnya jauh
+lebih tajam daripada compaction generik.
+
+### `memory_context` `{query?}` → `{ok, has_handoff, memories, pack, estimated_tokens}`
+
+Membangun paket konteks ringkas untuk tugas baru: handoff terakhir
+(bila ada) + sampai 5 memori paling relevan dengan query (atau
+dengan goal handoff bila query kosong). Balasan menyertakan
+`estimated_tokens` paketnya — kamu bisa melihat biaya konteks itu
+sebelum memakainya. Ini titik masuk sesi baru yang murah:
+satu panggilan, bukan membaca ulang riwayat.
+
+### `memory_budget` `{}`
+
+Melaporkan estimasi ukuran konteks sesi ini dari pengukuran hook
+`context` (karakter pesan yang diagregasi, dikonversi dengan
+estimasi token kasar), dibandingkan `budgetTokens` dari config:
+
+```json
+{"ok":true,"estimated_tokens":1200,"chars":4800,"messages":9,"budget_tokens":120000,"over_budget":false,"measured_at":"…"}
+```
+
+Belum ada pengukuran untuk sesi ini → `ok:false` dengan penjelasan.
+
+### `memory_prune` `{maxAgeDays?, confirm?}`
+
+Melaporkan kandidat pembersihan tanpa menghapus apa pun:
+entri yang tidak dipakai/diperbarui lebih lama dari ambang hari
+(default 90) dan entri duplikat konten (yang dipertahankan adalah
+yang paling baru diperbarui). Dengan `confirm: true`, tepat
+kandidat itulah yang dihapus dari bank dan sisanya ditulis ulang.
+
+## Workflow yang disarankan
+
+1. **Selama sesi**: setiap keputusan penting selesai, catat atomik
+   dengan `memory_record` (satu kunci, maks. 2000 char, tanpa secret).
+2. **Akhir sesi**: `memory_handoff` dengan goal/done/decisions/next/
+   pitfalls — jangan biarkan sesi berikutnya menebak.
+3. **Awal sesi berikutnya**: `memory_context` (atau `memory_recall`
+   dengan query tugas) — muat hanya yang relevan.
+4. **Secara berkala**: `memory_prune` tanpa confirm untuk melihat
+   kandidat, putuskan, lalu confirm bila memang sampah.
+5. `AGENTS.md` proyek tetap ramping: aturan stabil saja; pengetahuan
+   yang berubah hidup di `.agent-memory/`.
+
+## Konfigurasi
+
+Plugin ini default menyala sebagai plugin, tetapi tool-nya tersembunyi
+sampai mode memori aktif (lihat Mode on/off di atas).
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    { "package": "/home/kamu/memory", "options": { "enabled": true, "forceOn": false, "budgetTokens": 120000, "autoCompact": false } }
+  ]
+}
+```
+
+| Opsi | Default | Keterangan |
+|---|---|---|
+| `enabled` | `true` | `false` = plugin tidak mendaftar tool/command/hook sama sekali |
+| `forceOn` | `false` | `true` = tool selalu tampil tanpa deteksi niat |
+| `budgetTokens` | `120000` | Anggaran estimasi konteks untuk `memory_budget` (dan ambang `autoCompact`) |
+| `autoCompact` | `false` | `true` = hook meminta compaction sesi saat estimasi melewati `budgetTokens` (maks. sekali semenit per sesi) — default mati karena compaction adalah aksi sesi yang besar |
+
+Atau pakai installer (folder plugins global terdeteksi otomatis):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MinatoAka/memory/main/install.sh | sh
+```
+
+Folder `.agent-memory/` berisi bank ingatan proyekmu — tambahkan ke
+`.gitignore` proyek bila tidak ingin ikut ter-commit.

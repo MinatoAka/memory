@@ -1,0 +1,163 @@
+import * as fs from "node:fs"
+import * as path from "node:path"
+
+// Penyimpanan ingatan proyek di .agent-memory/ (file teks biasa, bukan
+// SQLite): memories.jsonl untuk entri per kunci, handoff.json untuk
+// ringkasan akhir sesi. File teks = bisa dibaca/di-diff/diedit manusia,
+// tanpa lock lintas proses, dan tanpa dependensi.
+
+export interface MemoryEntry {
+  key: string
+  content: string
+  tags: string[]
+  createdAt: string
+  updatedAt: string
+  uses: number
+  lastUsedAt?: string
+}
+
+export interface Handoff {
+  goal: string
+  done: string[]
+  decisions: string[]
+  files: string[]
+  next: string[]
+  pitfalls: string[]
+  savedAt: string
+}
+
+const DIR = ".agent-memory"
+const MEMORIES_FILE = "memories.jsonl"
+const HANDOFF_FILE = "handoff.json"
+
+function storeDir(root: string): string {
+  return path.join(path.resolve(root), DIR)
+}
+
+export function loadEntries(root: string): MemoryEntry[] {
+  try {
+    const text = fs.readFileSync(path.join(storeDir(root), MEMORIES_FILE), "utf8")
+    const entries: MemoryEntry[] = []
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (parsed && typeof parsed.key === "string" && typeof parsed.content === "string") {
+          entries.push({
+            key: parsed.key,
+            content: parsed.content,
+            tags: Array.isArray(parsed.tags) ? parsed.tags.filter((t: unknown) => typeof t === "string") : [],
+            createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : "",
+            updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+            uses: typeof parsed.uses === "number" ? parsed.uses : 0,
+            lastUsedAt: typeof parsed.lastUsedAt === "string" ? parsed.lastUsedAt : undefined,
+          })
+        }
+      } catch {
+        // baris korup dilewati — satu baris rusak tidak boleh mematikan bank lain
+      }
+    }
+    return entries
+  } catch {
+    return []
+  }
+}
+
+export function saveEntries(root: string, entries: MemoryEntry[]): void {
+  const dir = storeDir(root)
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, MEMORIES_FILE)
+  const tmp = `${file}.tmp-${process.pid}`
+  const text = entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : "")
+  fs.writeFileSync(tmp, text, "utf8")
+  fs.renameSync(tmp, file)
+}
+
+export function loadHandoff(root: string): Handoff | undefined {
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(storeDir(root), HANDOFF_FILE), "utf8"))
+    return data && typeof data.goal === "string" ? (data as Handoff) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function saveHandoff(root: string, handoff: Handoff): void {
+  const dir = storeDir(root)
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, HANDOFF_FILE)
+  const tmp = `${file}.tmp-${process.pid}`
+  fs.writeFileSync(tmp, JSON.stringify(handoff, null, 2) + "\n", "utf8")
+  fs.renameSync(tmp, file)
+}
+
+// --- deteksi secret (konten tidak pernah disimpan bila cocok) ---------------
+
+const SECRET_PATTERNS: { type: string; regex: RegExp }[] = [
+  { type: "private_key", regex: /-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----/ },
+  { type: "aws_access_key", regex: /\bAKIA[0-9A-Z]{16}\b/ },
+  { type: "github_token", regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
+  { type: "openai_key", regex: /\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b/ },
+  { type: "assignment", regex: /\b(password|passwd|api[_-]?key|secret|access[_-]?token)\b\s*[:=]\s*['"][^'"]{8,}['"]/i },
+]
+
+/** Kembalikan tipe pola yang cocok, atau undefined bila bersih. Nilai tidak pernah ikut ke pesan error. */
+export function looksLikeSecret(content: string): string | undefined {
+  for (const p of SECRET_PATTERNS) if (p.regex.test(content)) return p.type
+  return undefined
+}
+
+// --- recall: skor kata deterministik -------------------------------------------
+
+const STOPWORDS = new Set([
+  "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "adalah", "ini", "itu", "tidak", "pada", "juga", "akan", "sudah", "lebih", "hingga", "sangat", "atau", "karena", "dalam", "sebagai", "tersebut", "bagaimana", "apa", "apakah",
+  "the", "a", "an", "and", "or", "of", "to", "in", "is", "are", "was", "were", "be", "it", "its", "this", "that", "with", "for", "on", "as", "at", "by", "how", "what",
+])
+
+export function tokenize(text: string): string[] {
+  const toks = new Set<string>()
+  for (const w of text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []) {
+    if (!STOPWORDS.has(w)) toks.add(w)
+  }
+  return [...toks]
+}
+
+export function scoreEntry(entry: MemoryEntry, queryTokens: string[]): number {
+  if (!queryTokens.length) return 0
+  const keyLower = entry.key.toLowerCase()
+  const tagsLower = entry.tags.map((t) => t.toLowerCase())
+  const contentLower = entry.content.toLowerCase()
+  let score = 0
+  for (const tok of queryTokens) {
+    if (keyLower === tok || keyLower.includes(tok)) score += 5
+    if (tagsLower.some((t) => t === tok || t.includes(tok))) score += 3
+    const hits = contentLower.split(tok).length - 1
+    if (hits > 0) score += Math.min(hits, 5)
+  }
+  return score
+}
+
+export interface ScoredEntry {
+  entry: MemoryEntry
+  score: number
+}
+
+export function recallEntries(entries: MemoryEntry[], query: string, limit: number): ScoredEntry[] {
+  const toks = tokenize(query)
+  if (!toks.length) return []
+  return entries
+    .map((entry) => ({ entry, score: scoreEntry(entry, toks) }))
+    .filter((s) => s.score > 0)
+    .sort((a, b) => b.score - a.score || a.entry.key.localeCompare(b.entry.key))
+    .slice(0, Math.max(1, limit))
+}
+
+// --- estimasi token ------------------------------------------------------------
+
+/** Estimasi token kasar: CJK ~1 token/char, sisanya ~4 char/token. */
+export function estimateTokens(text: string): number {
+  if (!text) return 0
+  const cjk = text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g)?.length ?? 0
+  return Math.max(1, cjk + Math.ceil((text.length - cjk) / 4))
+}

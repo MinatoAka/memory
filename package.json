@@ -1,0 +1,25 @@
+{
+  "name": "opencode-memory",
+  "version": "0.1.0",
+  "description": "Memory tools untuk OpenCode: ingatan proyek selektif (record/recall), handoff sesi, paket konteks ringkas, anggaran konteks, dan prune — hemat token antar-sesi.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test test/memory.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

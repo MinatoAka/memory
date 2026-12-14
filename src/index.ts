@@ -1,0 +1,615 @@
+import { Plugin } from "@opencode/plugin"
+import {
+  estimateTokens,
+  loadEntries,
+  loadHandoff,
+  looksLikeSecret,
+  recallEntries,
+  saveEntries,
+  saveHandoff,
+  type Handoff,
+  type MemoryEntry,
+} from "./memory.ts"
+
+// Memory tools: ingatan proyek selektif untuk sesi agent.
+// Tool terdaftar selalu, tetapi hook `context` menyembunyikannya
+// dari request model sampai niat memori terdeteksi (atau
+// /memory-on / forceOn) — nol beban skema di sesi biasa.
+
+export interface MemoryOptions {
+  enabled: boolean
+  forceOn: boolean
+  budgetTokens: number
+  autoCompact: boolean
+}
+
+export function resolveOptions(raw: Record<string, unknown> | undefined): MemoryOptions {
+  const o = raw ?? {}
+  const budget =
+    typeof o.budgetTokens === "number" && Number.isFinite(o.budgetTokens) && o.budgetTokens > 0
+      ? Math.round(o.budgetTokens)
+      : 120000
+  return {
+    enabled: o.enabled !== false,
+    forceOn: o.forceOn === true,
+    budgetTokens: budget,
+    autoCompact: o.autoCompact === true,
+  }
+}
+
+const MEMORY_INTENT =
+  /\b(memory|memori|recall|remember|ingat|handoff|serah\s+terima|lanjutkan\s+sesi|sesi\s+sebelumnya|session\s+summary|konteks\s+sesi|context\s+pack)\b/i
+
+export function detectMemoryIntent(text: string): boolean {
+  return MEMORY_INTENT.test(text)
+}
+
+function collectText(value: unknown, depth = 0): string {
+  if (depth > 4 || value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) return value.map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>
+    if (typeof o.text === "string" && (o.type === "text" || o.type === "input_text" || o.type === undefined)) {
+      return o.text
+    }
+    return [o.content, o.parts, o.text].map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  }
+  return ""
+}
+
+/** Ekstrak teks pesan user terakhir dari berbagai bentuk pesan hook. */
+export function extractLatestUserText(messages: unknown): string {
+  if (!Array.isArray(messages)) return ""
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i] as Record<string, unknown> | undefined
+    if (!msg || msg.role !== "user") continue
+    const text = collectText(msg.content ?? msg.parts ?? msg.text)
+    if (text.trim()) return text
+  }
+  return ""
+}
+
+interface BudgetEstimate {
+  tokens: number
+  chars: number
+  messages: number
+  at: string
+}
+
+interface State {
+  root: string
+  options: MemoryOptions
+  activeSessions: Map<string, boolean>
+  budgetBySession: Map<string, BudgetEstimate>
+  compactRequestedAt: Map<string, number>
+  storage?: {
+    get?: (key: string) => Promise<unknown>
+    set?: (key: string, value: unknown) => Promise<unknown>
+  }
+}
+
+function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
+  return { output, content: JSON.stringify(output), metadata: metadata ? { memory: metadata } : undefined }
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : ""
+}
+
+function strList(v: unknown, maxItems = 50, maxLen = 500): string[] {
+  if (!Array.isArray(v)) return []
+  return v.map((x) => str(x).slice(0, maxLen)).filter(Boolean).slice(0, maxItems)
+}
+
+function truncate(s: string, n: number): string {
+  return s.length <= n ? s : `${s.slice(0, n)}…`
+}
+
+function buildTools(state: State) {
+  const { root, options } = state
+
+  const record = async (input: any) => {
+    const key = str(input?.key).toLowerCase()
+    const content = typeof input?.content === "string" ? input.content.trim() : ""
+    if (!/^[a-z0-9][a-z0-9-_:.]{0,79}$/.test(key)) {
+      return jsonResult({ ok: false, key, total: 0, error: "key harus slug 1-80 karakter [a-z0-9-_:.] (huruf kecil)" })
+    }
+    if (!content || content.length < 10) {
+      return jsonResult({ ok: false, key, total: 0, error: "content terlalu pendek (minimal 10 karakter) — memori harus pengetahuan, bukan catatan satu kata" })
+    }
+    if (content.length > 2000) {
+      return jsonResult({ ok: false, key, total: 0, error: "content terlalu panjang (maks. 2000 karakter) — ringkas jadi pengetahuan atomik, simpan sisanya di docs proyek" })
+    }
+    const secretType = looksLikeSecret(content)
+    if (secretType) {
+      return jsonResult({ ok: false, key, total: 0, error: `konten terlihat mengandung kredensial (tipe: ${secretType}) — tidak disimpan` })
+    }
+    const now = new Date().toISOString()
+    const entries = loadEntries(root)
+    const existing = entries.find((e) => e.key === key)
+    const entry: MemoryEntry = {
+      key,
+      content,
+      tags: strList(input?.tags, 10, 40).map((t) => t.toLowerCase()),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      uses: existing?.uses ?? 0,
+      lastUsedAt: existing?.lastUsedAt,
+    }
+    const next = existing ? entries.map((e) => (e.key === key ? entry : e)) : [...entries, entry]
+    try {
+      saveEntries(root, next)
+    } catch (err) {
+      return jsonResult({ ok: false, key, total: entries.length, error: `gagal menyimpan memori: ${(err as Error).message}` })
+    }
+    return jsonResult({ ok: true, key, replaced: !!existing, total: next.length })
+  }
+
+  const recall = async (input: any, ctx: any) => {
+    const query = str(input?.query)
+    if (!query) return jsonResult({ ok: false, results: [], total: 0, error: "query kosong" })
+    const limit = typeof input?.limit === "number" && Number.isFinite(input.limit) ? Math.min(10, Math.max(1, Math.round(input.limit))) : 5
+    const entries = loadEntries(root)
+    const scored = recallEntries(entries, query, limit)
+    const now = new Date().toISOString()
+    if (scored.length) {
+      const usedKeys = new Set(scored.map((s) => s.entry.key))
+      try {
+        saveEntries(
+          root,
+          entries.map((e) => (usedKeys.has(e.key) ? { ...e, uses: e.uses + 1, lastUsedAt: now } : e)),
+        )
+      } catch {}
+    }
+    void ctx
+    return jsonResult({
+      ok: true,
+      total: entries.length,
+      results: scored.map((s) => ({
+        key: s.entry.key,
+        tags: s.entry.tags,
+        score: s.score,
+        updated_at: s.entry.updatedAt,
+        content: truncate(s.entry.content, 400),
+      })),
+    })
+  }
+
+  const handoff = async (input: any) => {
+    const goal = str(input?.goal)
+    if (!goal || goal.length < 10) {
+      return jsonResult({ ok: false, saved_at: "", error: "goal wajib dan minimal 10 karakter" })
+    }
+    const data: Handoff = {
+      goal,
+      done: strList(input?.done),
+      decisions: strList(input?.decisions),
+      files: strList(input?.files, 50, 300),
+      next: strList(input?.next),
+      pitfalls: strList(input?.pitfalls),
+      savedAt: new Date().toISOString(),
+    }
+    try {
+      saveHandoff(root, data)
+    } catch (err) {
+      return jsonResult({ ok: false, saved_at: "", error: `gagal menyimpan handoff: ${(err as Error).message}` })
+    }
+    return jsonResult({
+      ok: true,
+      saved_at: data.savedAt,
+      counts: {
+        done: data.done.length,
+        decisions: data.decisions.length,
+        files: data.files.length,
+        next: data.next.length,
+        pitfalls: data.pitfalls.length,
+      },
+    })
+  }
+
+  const contextPack = async (input: any) => {
+    const handoffData = loadHandoff(root)
+    const query = str(input?.query) || handoffData?.goal || ""
+    const entries = loadEntries(root)
+    const recalled = query ? recallEntries(entries, query, 5) : []
+    const pack: Record<string, unknown> = {
+      ...(handoffData
+        ? {
+            handoff: {
+              goal: handoffData.goal,
+              done: handoffData.done,
+              decisions: handoffData.decisions,
+              next: handoffData.next,
+              pitfalls: handoffData.pitfalls,
+              files: handoffData.files,
+              saved_at: handoffData.savedAt,
+            },
+          }
+        : {}),
+      memories: recalled.map((s) => ({
+        key: s.entry.key,
+        tags: s.entry.tags,
+        content: truncate(s.entry.content, 400),
+      })),
+    }
+    const packed = JSON.stringify(pack)
+    return jsonResult({
+      ok: true,
+      has_handoff: !!handoffData,
+      memories: recalled.length,
+      pack,
+      estimated_tokens: estimateTokens(packed),
+    })
+  }
+
+  const budget = async (input: any, ctx: any) => {
+    void input
+    const sessionID = String(ctx?.sessionID ?? "")
+    const est = state.budgetBySession.get(sessionID)
+    if (!est) {
+      return jsonResult({
+        ok: false,
+        estimated_tokens: 0,
+        messages: 0,
+        budget_tokens: options.budgetTokens,
+        over_budget: false,
+        error: "belum ada estimasi konteks untuk sesi ini (hook context belum tercatat)",
+      })
+    }
+    return jsonResult({
+      ok: true,
+      estimated_tokens: est.tokens,
+      chars: est.chars,
+      messages: est.messages,
+      budget_tokens: options.budgetTokens,
+      over_budget: est.tokens > options.budgetTokens,
+      measured_at: est.at,
+    })
+  }
+
+  const prune = async (input: any) => {
+    const maxAgeDays =
+      typeof input?.maxAgeDays === "number" && Number.isFinite(input.maxAgeDays) && input.maxAgeDays >= 0
+        ? Math.round(input.maxAgeDays)
+        : 90
+    const confirm = input?.confirm === true
+    const entries = loadEntries(root)
+    const cutoff = Date.now() - maxAgeDays * 86400000
+    const byContent = new Map<string, MemoryEntry[]>()
+    for (const e of entries) {
+      const norm = e.content.trim().toLowerCase()
+      if (!byContent.has(norm)) byContent.set(norm, [])
+      byContent.get(norm)!.push(e)
+    }
+    const candidates: { key: string; reason: string; updated_at: string }[] = []
+    const candidateKeys = new Set<string>()
+    for (const e of entries) {
+      const stamp = Date.parse(e.lastUsedAt ?? e.updatedAt ?? e.createdAt)
+      if (Number.isFinite(stamp) && stamp < cutoff) {
+        candidates.push({ key: e.key, reason: `tidak dipakai/diperbarui >${maxAgeDays} hari`, updated_at: e.updatedAt })
+        candidateKeys.add(e.key)
+      }
+    }
+    for (const group of byContent.values()) {
+      if (group.length < 2) continue
+      const sorted = [...group].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      const [keep, ...dupes] = sorted
+      for (const dup of dupes) {
+        if (candidateKeys.has(dup.key)) continue
+        candidates.push({ key: dup.key, reason: `konten duplikat dari ${keep.key}`, updated_at: dup.updatedAt })
+        candidateKeys.add(dup.key)
+      }
+    }
+    if (!confirm) {
+      return jsonResult({ ok: true, total: entries.length, candidates, removed: 0 })
+    }
+    const remaining = entries.filter((e) => !candidateKeys.has(e.key))
+    try {
+      saveEntries(root, remaining)
+    } catch (err) {
+      return jsonResult({ ok: false, total: entries.length, candidates, removed: 0, error: `gagal menyimpan hasil prune: ${(err as Error).message}` })
+    }
+    return jsonResult({ ok: true, total: remaining.length, candidates, removed: candidateKeys.size })
+  }
+
+  return { record, recall, handoff, context: contextPack, budget, prune }
+}
+
+export default Plugin.define({
+  id: "memory",
+  async setup(ctx) {
+    const options = resolveOptions(ctx.options as Record<string, unknown> | undefined)
+    const loc = ctx.location as any
+    const root: string = loc?.project?.canonical ?? loc?.directory ?? process.cwd()
+    const state: State = {
+      root: String(root),
+      options,
+      activeSessions: new Map(),
+      budgetBySession: new Map(),
+      compactRequestedAt: new Map(),
+      storage: (ctx as any).storage,
+    }
+
+    if (!options.enabled) {
+      console.log("[memory] nonaktif")
+      return
+    }
+    console.log(
+      `[memory] aktif (root=${state.root}, forceOn=${options.forceOn}, budgetTokens=${options.budgetTokens}, autoCompact=${options.autoCompact}, tools tersembunyi sampai niat memori terdeteksi)`,
+    )
+
+    const tools = buildTools(state)
+
+    const setActive = async (sessionID: string, value: boolean) => {
+      state.activeSessions.set(sessionID, value)
+      try {
+        await state.storage?.set?.(`active:${sessionID}`, value)
+      } catch {}
+    }
+    const isActive = async (sessionID: string): Promise<boolean> => {
+      if (options.forceOn) return true
+      const local = state.activeSessions.get(sessionID)
+      if (local !== undefined) return local
+      try {
+        const stored = await state.storage?.get?.(`active:${sessionID}`)
+        if (stored === true) {
+          state.activeSessions.set(sessionID, true)
+          return true
+        }
+      } catch {}
+      return false
+    }
+
+    // Hook context: ukur konteks untuk memory_budget, aktifkan mode
+    // memori saat niat terdeteksi, dan sembunyikan tool memory_*
+    // dari request di luar mode itu (nol beban skema).
+    try {
+      if (typeof ctx.session?.hook === "function") {
+        await ctx.session.hook("context", async (event: any) => {
+          const sessionID = String(event.sessionID ?? "")
+          try {
+            const serialized = JSON.stringify(event.messages ?? [])
+            const tokens = estimateTokens(serialized)
+            state.budgetBySession.set(sessionID, {
+              tokens,
+              chars: serialized.length,
+              messages: Array.isArray(event.messages) ? event.messages.length : 0,
+              at: new Date().toISOString(),
+            })
+            if (options.autoCompact && tokens > options.budgetTokens) {
+              const last = state.compactRequestedAt.get(sessionID) ?? 0
+              if (Date.now() - last > 60000) {
+                state.compactRequestedAt.set(sessionID, Date.now())
+                void ctx.session
+                  .compact?.({ sessionID })
+                  ?.catch?.(() => {})
+              }
+            }
+          } catch {}
+
+          let active = await isActive(sessionID)
+          if (!active) {
+            const text = extractLatestUserText(event.messages)
+            if (text && detectMemoryIntent(text)) {
+              active = true
+              await setActive(sessionID, true)
+            }
+          }
+          if (!active && event.tools && typeof event.tools === "object") {
+            for (const key of Object.keys(event.tools)) {
+              if (key.startsWith("memory_")) delete event.tools[key]
+            }
+          }
+        })
+      }
+    } catch (err) {
+      console.error("[memory] pendaftaran hook context dilewati:", err)
+    }
+
+    try {
+      if (typeof ctx.command?.transform === "function") {
+        await ctx.command.transform((editor: any) => {
+          editor.add({
+            name: "memory-on",
+            description: "Aktifkan mode memori untuk sesi ini (tool memory_* muncul pada request berikutnya)",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setActive(String(sessionID), true)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Mode memori aktif untuk sesi ini. Pakai tool memory_* (record, recall, handoff, context, budget, prune) untuk ingatan proyek yang hemat token.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+          editor.add({
+            name: "memory-off",
+            description: "Nonaktifkan mode memori untuk sesi ini (tool memory_* disembunyikan lagi)",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setActive(String(sessionID), false)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Mode memori nonaktif untuk sesi ini. Jangan pakai tool memory_*.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+        })
+      }
+    } catch (err) {
+      console.error("[memory] pendaftaran command dilewati:", err)
+    }
+
+    await ctx.tool.transform((editor) => {
+      editor.namespace({
+        name: "memory",
+        description:
+          "Memory tools for token-efficient agents: selective project memory (record/recall), session handoffs, compact context packs, context budget estimates, and pruning",
+      })
+      editor.add({
+        name: "record",
+        description:
+          "Save one atomic piece of durable project knowledge under a slug key (decision, convention, gotcha). Secrets-looking content is rejected.",
+        input: {
+          type: "object",
+          properties: {
+            key: { type: "string", description: "Slug key, e.g. deploy-flow or db-choice" },
+            content: { type: "string", description: "The knowledge, max 2000 chars" },
+            tags: { type: "array", items: { type: "string" } },
+          },
+          required: ["key", "content"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            key: { type: "string" },
+            replaced: { type: "boolean" },
+            total: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.record,
+      })
+      editor.add({
+        name: "recall",
+        description:
+          "Recall the most relevant stored memories for a query (keyword-scored snippets only, never the whole bank). Returned entries are marked used.",
+        input: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "What you need to know for the current task" },
+            limit: { type: "integer", minimum: 1, maximum: 10 },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            total: { type: "number" },
+            results: { type: "array", items: { type: "object", additionalProperties: true } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.recall,
+      })
+      editor.add({
+        name: "handoff",
+        description:
+          "Save a structured session handoff: goal, done, decisions with reasons, touched files, next steps, and pitfalls — for the next session to resume from.",
+        input: {
+          type: "object",
+          properties: {
+            goal: { type: "string" },
+            done: { type: "array", items: { type: "string" } },
+            decisions: { type: "array", items: { type: "string" } },
+            files: { type: "array", items: { type: "string" } },
+            next: { type: "array", items: { type: "string" } },
+            pitfalls: { type: "array", items: { type: "string" } },
+          },
+          required: ["goal"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            saved_at: { type: "string" },
+            counts: { type: "object", additionalProperties: true },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.handoff,
+      })
+      editor.add({
+        name: "context",
+        description:
+          "Build a compact context pack: the latest handoff plus the memories most relevant to a query (or the handoff goal) — the cheap substitute for rereading project history.",
+        input: {
+          type: "object",
+          properties: { query: { type: "string", description: "Optional task query (defaults to the handoff goal)" } },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            has_handoff: { type: "boolean" },
+            memories: { type: "number" },
+            pack: { type: "object", additionalProperties: true },
+            estimated_tokens: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.context,
+      })
+      editor.add({
+        name: "budget",
+        description:
+          "Report the estimated context size of this session (measured by the context hook) against the configured budgetTokens option.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            estimated_tokens: { type: "number" },
+            chars: { type: "number" },
+            messages: { type: "number" },
+            budget_tokens: { type: "number" },
+            over_budget: { type: "boolean" },
+            measured_at: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.budget,
+      })
+      editor.add({
+        name: "prune",
+        description:
+          "List stale (older than maxAgeDays since last use/update) and duplicate-content memories; with confirm:true, delete exactly those candidates.",
+        input: {
+          type: "object",
+          properties: {
+            maxAgeDays: { type: "integer", minimum: 0, description: "Staleness threshold in days (default 90)" },
+            confirm: { type: "boolean", description: "Actually delete the candidates (default false: report only)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            total: { type: "number" },
+            candidates: { type: "array", items: { type: "object", additionalProperties: true } },
+            removed: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.prune,
+      })
+    })
+  },
+})

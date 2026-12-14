@@ -1,0 +1,257 @@
+import { describe, test } from "node:test"
+import assert from "node:assert/strict"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import plugin, { detectMemoryIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
+import { loadEntries, looksLikeSecret, recallEntries, saveEntries, tokenize } from "../src/memory.ts"
+
+function tempRoot(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "memory-test-"))
+}
+
+async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
+  const defs = new Map<string, any>()
+  const commands = new Map<string, any>()
+  const hooks: Record<string, any> = {}
+  const prompts: any[] = []
+  const storageData = new Map<string, unknown>()
+  let namespace: any
+  const ctx: any = {
+    options,
+    location: { directory: root, project: { canonical: root } },
+    storage: {
+      get: async (k: string) => storageData.get(k),
+      set: async (k: string, v: unknown) => {
+        storageData.set(k, v)
+      },
+    },
+    session: {
+      hook: async (name: string, cb: any) => {
+        hooks[name] = cb
+        return { dispose: async () => {} }
+      },
+      prompt: async (input: any) => {
+        prompts.push(input)
+      },
+      compact: async () => ({ admitted: true }),
+    },
+    command: {
+      transform: async (cb: any) => {
+        cb({
+          add: (def: any) => commands.set(def.name, def),
+        })
+        return { dispose: async () => {} }
+      },
+    },
+    tool: {
+      transform: async (cb: any) => {
+        cb({
+          namespace: (n: any) => {
+            namespace = n
+          },
+          add: (tool: any) => {
+            const effective = namespace ? `${namespace.name}_${tool.name}` : tool.name
+            defs.set(effective, tool)
+          },
+        })
+        return { dispose: async () => {} }
+      },
+      hook: async () => ({ dispose: async () => {} }),
+    },
+  }
+  await (plugin as any).setup(ctx)
+  const call = async (name: string, input: any = {}, context: any = { signal: undefined, sessionID: "ses-test" }) => {
+    const def = defs.get(name)
+    assert.ok(def, `tool ${name} terdaftar`)
+    const res = await def.execute(input, context)
+    return typeof res.content === "string" ? JSON.parse(res.content) : res.output
+  }
+  return { defs, commands, hooks, prompts, call }
+}
+
+describe("wiring + auto on/off", () => {
+  test("enam tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
+    assert.equal(resolveOptions({}).enabled, true)
+    assert.equal(resolveOptions({}).forceOn, false)
+    assert.equal(resolveOptions({}).budgetTokens, 120000)
+    const { defs, commands } = await loadPlugin(tempRoot())
+    assert.deepEqual(
+      [...defs.keys()].sort(),
+      ["memory_budget", "memory_context", "memory_handoff", "memory_prune", "memory_recall", "memory_record"],
+    )
+    assert.ok(commands.has("memory-on"))
+    assert.ok(commands.has("memory-off"))
+  })
+
+  test("detectMemoryIntent + extractLatestUserText", () => {
+    assert.equal(detectMemoryIntent("ingat keputusan kemarin soal database"), true)
+    assert.equal(detectMemoryIntent("recall handoff sesi sebelumnya"), true)
+    assert.equal(detectMemoryIntent("lanjutkan sesi kemarin"), true)
+    assert.equal(detectMemoryIntent("tambahkan fitur login"), false)
+    assert.equal(
+      extractLatestUserText([
+        { role: "user", content: [{ type: "text", text: "halo" }] },
+        { role: "assistant", content: [{ type: "text", text: "balas" }] },
+        { role: "user", content: "lanjutkan sesi sebelumnya" },
+      ]),
+      "lanjutkan sesi sebelumnya",
+    )
+  })
+
+  test("context hook: tersembunyi saat coding, muncul saat niat memori, menempel per sesi; budget tercatat", async () => {
+    const { hooks, call } = await loadPlugin(tempRoot(), { budgetTokens: 100 })
+    const mk = (sessionID: string, text: string) => ({
+      sessionID,
+      tools: { memory_record: {}, builder_write_file: {} },
+      messages: [{ role: "user", content: [{ type: "text", text }] }],
+    })
+    const coding = mk("s1", "tambahkan fitur login baru")
+    await hooks.context(coding)
+    assert.equal(coding.tools.memory_record, undefined)
+    assert.ok(coding.tools.builder_write_file)
+
+    const mem = mk("s1", "ingat keputusan kemarin soal database")
+    await hooks.context(mem)
+    assert.ok(mem.tools.memory_record)
+
+    const sticky = mk("s1", "coding biasa saja")
+    await hooks.context(sticky)
+    assert.ok(sticky.tools.memory_record)
+
+    // budget untuk s1 sekarang tercatat dari hook di atas
+    const budget = await call("memory_budget", {}, { signal: undefined, sessionID: "s1" })
+    assert.equal(budget.ok, true)
+    assert.ok(budget.estimated_tokens > 0)
+    assert.equal(budget.budget_tokens, 100)
+    assert.equal(typeof budget.over_budget, "boolean")
+  })
+
+  test("/memory-off lalu /memory-on membalik status sesi", async () => {
+    const { hooks, commands, prompts } = await loadPlugin(tempRoot())
+    const mk = (text: string) => ({ sessionID: "s9", tools: { memory_recall: {} }, messages: [{ role: "user", content: text }] })
+    await hooks.context(mk("recall memori proyek"))
+    await commands.get("memory-off").execute({ sessionID: "s9", prompt: { text: "" }, delivery: "steer" })
+    const off = mk("coding biasa")
+    await hooks.context(off)
+    assert.equal(off.tools.memory_recall, undefined)
+
+    await commands.get("memory-on").execute({ sessionID: "s9", prompt: { text: "" }, delivery: "steer" })
+    const on = mk("coding biasa")
+    await hooks.context(on)
+    assert.ok(on.tools.memory_recall)
+    assert.ok(prompts.some((p) => String(p.text).includes("Mode memori aktif")))
+  })
+})
+
+describe("record + recall", () => {
+  test("record menyimpan per kunci, replace pada kunci sama, total bertambah monoton", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const a = await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB-nya kepakai untuk metadata plugin.", tags: ["Database"] })
+    assert.deepEqual(a, { ok: true, key: "db-choice", replaced: false, total: 1 })
+    const b = await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB-nya kepakai untuk metadata plugin versi dua." })
+    assert.deepEqual(b, { ok: true, key: "db-choice", replaced: true, total: 1 })
+    const raw = fs.readFileSync(path.join(root, ".agent-memory/memories.jsonl"), "utf8")
+    assert.ok(raw.includes("versi dua"))
+    assert.equal(loadEntries(root).length, 1)
+  })
+
+  test("record menolak konten pendek, key tidak valid, dan yang terlihat seperti secret (tanpa membocorkan nilai)", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    assert.equal((await call("memory_record", { key: "x", content: "pendek" })).ok, false)
+    assert.equal((await call("memory_record", { key: "Key Besar!", content: "konten yang cukup panjang untuk disimpan" })).ok, false)
+    const secret = await call("memory_record", { key: "kunci-api", content: 'api_key = "sk-' + "x".repeat(24) + '"' })
+    assert.equal(secret.ok, false)
+    assert.ok(!JSON.stringify(secret).includes("sk-" + "x".repeat(24)))
+  })
+
+  test("recall mengembalikan yang paling relevan saja dan menandai uses", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB untuk metadata plugin.", tags: ["database"] })
+    await call("memory_record", { key: "warna-logo", content: "Logo memakai biru tua dan aksen oranye sejak 2024." })
+    await call("memory_record", { key: "deploy-scp", content: "Deploy web lewat scp ke folder dist di server staging." })
+    const out = await call("memory_recall", { query: "kenapa database dipilih postgres metadata" })
+    assert.equal(out.ok, true)
+    assert.equal(out.results[0].key, "db-choice")
+    assert.ok(out.results[0].score > 0)
+    const stored = loadEntries(root).find((e) => e.key === "db-choice")!
+    assert.equal(stored.uses, 1)
+    assert.ok(stored.lastUsedAt)
+  })
+
+  test("recallEntries/tokenize/looksLikeSecret sebagai unit murni", () => {
+    const entries = [
+      { key: "a", content: "deploy lewat scp ke staging server", tags: [], createdAt: "", updatedAt: "", uses: 0 },
+      { key: "b", content: "warna logo biru tua", tags: [], createdAt: "", updatedAt: "", uses: 0 },
+    ]
+    assert.equal(recallEntries(entries as any, "deploy staging", 5)[0].entry.key, "a")
+    assert.deepEqual(tokenize("Deploy ke Staging!"), ["deploy", "staging"])
+    assert.equal(looksLikeSecret("-----BEGIN PRIVATE KEY-----"), "private_key")
+    assert.equal(looksLikeSecret("postgres dipilih karena jsonb"), undefined)
+  })
+})
+
+describe("handoff + context pack", () => {
+  test("handoff tersimpan; context pack menggabungkan handoff + recall relevan", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB untuk metadata plugin.", tags: ["database"] })
+    const saved = await call("memory_handoff", {
+      goal: "Selesaikan plugin memory lalu rilis v0.1.0",
+      done: ["record/recall selesai"],
+      decisions: ["penyimpanan file JSONL, bukan SQLite"],
+      files: ["src/memory.ts"],
+      next: ["tulis docs lalu push"],
+      pitfalls: ["cache modul server bisa basi setelah edit besar"],
+    })
+    assert.equal(saved.ok, true)
+    assert.equal(saved.counts.done, 1)
+
+    const pack = await call("memory_context", { query: "database postgres metadata" })
+    assert.equal(pack.ok, true)
+    assert.equal(pack.has_handoff, true)
+    assert.equal(pack.pack.handoff.goal.includes("plugin memory"), true)
+    assert.ok(pack.pack.memories.some((m: any) => m.key === "db-choice"))
+    assert.ok(pack.estimated_tokens > 0)
+  })
+
+  test("handoff goal terlalu pendek ditolak; context tanpa handoff tetap ok dengan memories saja", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    assert.equal((await call("memory_handoff", { goal: "pendek" })).ok, false)
+    await call("memory_record", { key: "deploy-flow", content: "Deploy lewat scp ke dist di server staging setiap rilis." })
+    const pack = await call("memory_context", { query: "deploy staging" })
+    assert.equal(pack.has_handoff, false)
+    assert.equal(pack.memories, 1)
+  })
+})
+
+describe("prune", () => {
+  test("kandidat stale + duplikat terlaporkan; confirm menghapus tepat kandidatnya", async () => {
+    const root = tempRoot()
+    const old = "2020-01-01T00:00:00.000Z"
+    const now = new Date().toISOString()
+    saveEntries(root, [
+      { key: "lama", content: "pengetahuan usang yang tidak pernah dipakai lagi", tags: [], createdAt: old, updatedAt: old, uses: 0 },
+      { key: "baru", content: "pengetahuan segar yang masih relevan dipakai", tags: [], createdAt: now, updatedAt: now, uses: 2, lastUsedAt: now },
+      { key: "dupe-a", content: "isi yang sama persis untuk pengujian prune", tags: [], createdAt: now, updatedAt: now, uses: 0 },
+      { key: "dupe-b", content: "isi yang sama persis untuk pengujian prune", tags: [], createdAt: now, updatedAt: now, uses: 0 },
+    ])
+    const { call } = await loadPlugin(root)
+    const report = await call("memory_prune", { maxAgeDays: 90 })
+    assert.equal(report.ok, true)
+    assert.equal(report.removed, 0)
+    const keys = report.candidates.map((c: any) => c.key)
+    assert.ok(keys.includes("lama"))
+    assert.ok(keys.includes("dupe-a") || keys.includes("dupe-b"))
+
+    const done = await call("memory_prune", { maxAgeDays: 90, confirm: true })
+    assert.equal(done.ok, true)
+    assert.ok(done.removed >= 2)
+    const remaining = loadEntries(root).map((e) => e.key)
+    assert.ok(remaining.includes("baru"))
+    assert.ok(!remaining.includes("lama"))
+  })
+})
