@@ -45,7 +45,7 @@ memory/
 ├── src/
 │   ├── index.ts               Registrasi plugin, 6 tool, hook auto on/off + budget, slash command
 │   └── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
-├── test/memory.test.ts        15 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global)
+├── test/memory.test.ts        17 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

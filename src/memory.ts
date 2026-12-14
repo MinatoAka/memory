@@ -125,14 +125,28 @@ export function saveHandoff(root: string, handoff: Handoff): void {
 const SECRET_PATTERNS: { type: string; regex: RegExp }[] = [
   { type: "private_key", regex: /-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----/ },
   { type: "aws_access_key", regex: /\bAKIA[0-9A-Z]{16}\b/ },
-  { type: "github_token", regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
-  { type: "openai_key", regex: /\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b/ },
+  { type: "github_token", regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
+  { type: "openai_key", regex: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b/ },
+  { type: "jwt", regex: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/ },
+  { type: "db_url", regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s/@]+:[^@\s/]+@/i },
   { type: "assignment", regex: /\b(password|passwd|api[_-]?key|secret|access[_-]?token)\b\s*[:=]\s*['"][^'"]{8,}['"]/i },
 ]
+
+const UNQUOTED_ASSIGNMENT =
+  /(?<![A-Za-z0-9])(password|passwd|api[_-]?key|secret|access[_-]?token)\b\s*[:=]\s*([^\s;,\]]{8,})/i
 
 /** Kembalikan tipe pola yang cocok, atau undefined bila bersih. Nilai tidak pernah ikut ke pesan error. */
 export function looksLikeSecret(content: string): string | undefined {
   for (const p of SECRET_PATTERNS) if (p.regex.test(content)) return p.type
+  // Assignment tanpa quote (YAML/.env gaya lama): nilai env-reference bukan secret.
+  const m = content.match(UNQUOTED_ASSIGNMENT)
+  if (m) {
+    const value = m[2]
+    const isEnvRef = /^(process\.env|os\.environ|environ|env\[|\$\{|<)/i.test(value)
+    if (!isEnvRef && !/^(your-|example|sample|dummy|placeholder|changeme|xxx)/i.test(value)) {
+      return "assignment"
+    }
+  }
   return undefined
 }
 

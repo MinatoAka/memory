@@ -61,8 +61,9 @@ export function buildAutoRecallText(root: string, query: string): string {
       ["Ingatan relevan:", ...recalled.map((s) => `- [${s.entry.key}] ${truncate(s.entry.content, 300)}`)].join("\n"),
     )
   }
-  const text = parts.join("\n\n")
-  return text ? `<memory>\n${truncate(text, 1800)}\n</memory>` : ""
+  // Konten bank tidak boleh bisa menutup bingkai <memory> kita sendiri.
+  const clean = parts.join("\n\n").replace(/<\s*\/\s*memory/gi, "[memory]")
+  return clean ? `<memory>\n${truncate(clean, 1800)}\n</memory>` : ""
 }
 
 const MEMORY_INTENT =
@@ -254,6 +255,16 @@ function buildTools(state: State) {
       pitfalls: strList(input?.pitfalls),
       savedAt: new Date().toISOString(),
     }
+    const secretType = looksLikeSecret(
+      [data.goal, ...data.done, ...data.decisions, ...data.files, ...data.next, ...data.pitfalls].join("\n"),
+    )
+    if (secretType) {
+      return jsonResult({
+        ok: false,
+        saved_at: "",
+        error: `handoff terlihat mengandung kredensial (tipe: ${secretType}) — tidak disimpan`,
+      })
+    }
     try {
       saveHandoff(root, data)
     } catch (err) {
@@ -382,16 +393,22 @@ function buildTools(state: State) {
     }
     let removed = 0
     let remainingTotal = 0
-    try {
-      for (const scope of scopes) {
-        const keys = keysByScope.get(scope)!
-        const remaining = loadEntriesFor(root, scope).filter((e) => !keys.has(e.key))
-        remainingTotal += remaining.length
-        removed += keys.size
+    const errors: string[] = []
+    for (const scope of scopes) {
+      const keys = keysByScope.get(scope)!
+      const current = loadEntriesFor(root, scope)
+      const remaining = current.filter((e) => !keys.has(e.key))
+      try {
         saveEntriesFor(root, scope, remaining)
+        removed += keys.size
+        remainingTotal += remaining.length
+      } catch (err) {
+        remainingTotal += current.length
+        errors.push(`${scope}: ${(err as Error).message}`)
       }
-    } catch (err) {
-      return jsonResult({ ok: false, total: totalBefore, candidates, removed: 0, error: `gagal menyimpan hasil prune: ${(err as Error).message}` })
+    }
+    if (errors.length) {
+      return jsonResult({ ok: false, partial: true, total: remainingTotal, candidates, removed, error: `prune sebagian gagal: ${errors.join("; ")}` })
     }
     return jsonResult({ ok: true, total: remainingTotal, candidates, removed })
   }
@@ -425,8 +442,16 @@ export default Plugin.define({
 
     const tools = buildTools(state)
 
+    const capSessionMap = (map: Map<string, unknown> | Set<string>, max = 500) => {
+      while (map.size > max) {
+        const oldest = map.keys().next().value
+        if (oldest === undefined) break
+        map.delete(oldest)
+      }
+    }
     const setActive = async (sessionID: string, value: boolean) => {
       state.activeSessions.set(sessionID, value)
+      capSessionMap(state.activeSessions)
       try {
         await state.storage?.set?.(`active:${sessionID}`, value)
       } catch {}
@@ -452,35 +477,21 @@ export default Plugin.define({
       if (typeof ctx.session?.hook === "function") {
         await ctx.session.hook("context", async (event: any) => {
           const sessionID = String(event.sessionID ?? "")
-          try {
-            const serialized = JSON.stringify(event.messages ?? [])
-            const tokens = estimateTokens(serialized)
-            state.budgetBySession.set(sessionID, {
-              tokens,
-              chars: serialized.length,
-              messages: Array.isArray(event.messages) ? event.messages.length : 0,
-              at: new Date().toISOString(),
-            })
-            if (options.autoCompact && tokens > options.budgetTokens) {
-              const last = state.compactRequestedAt.get(sessionID) ?? 0
-              if (Date.now() - last > 60000) {
-                state.compactRequestedAt.set(sessionID, Date.now())
-                void ctx.session
-                  .compact?.({ sessionID })
-                  ?.catch?.(() => {})
-              }
-            }
-          } catch {}
 
           // Auto-recall awal sesi: suntikkan handoff + memori relevan
           // sekali per sesi (diulang setelah compaction mengosongkan sesi).
+          // Sesi ditandai hanya setelah suntikan berhasil (atau memang kosong).
           if (options.autoRecall && sessionID && !state.recalledSessions.has(sessionID)) {
-            state.recalledSessions.add(sessionID)
             try {
               const query = extractLatestUserText(event.messages)
               const text = buildAutoRecallText(state.root, query)
-              if (text && Array.isArray(event.system)) {
+              if (!text) {
+                state.recalledSessions.add(sessionID)
+                capSessionMap(state.recalledSessions)
+              } else if (Array.isArray(event.system)) {
                 event.system.push({ type: "text", text })
+                state.recalledSessions.add(sessionID)
+                capSessionMap(state.recalledSessions)
               }
             } catch {}
           }
@@ -498,6 +509,35 @@ export default Plugin.define({
               if (key.startsWith("memory_")) delete event.tools[key]
             }
           }
+
+          // Ukur konteks SETELAH auto-recall + pruning tool, termasuk
+          // system prompt dan skema tool yang benar-benar terkirim —
+          // messages saja meremehkan biaya tetap request secara sistematis.
+          try {
+            const serialized = JSON.stringify({
+              messages: event.messages ?? [],
+              system: event.system ?? [],
+              tools: event.tools ?? {},
+            })
+            const tokens = estimateTokens(serialized)
+            state.budgetBySession.set(sessionID, {
+              tokens,
+              chars: serialized.length,
+              messages: Array.isArray(event.messages) ? event.messages.length : 0,
+              at: new Date().toISOString(),
+            })
+            capSessionMap(state.budgetBySession)
+            if (options.autoCompact && tokens > options.budgetTokens) {
+              const last = state.compactRequestedAt.get(sessionID) ?? 0
+              if (Date.now() - last > 60000) {
+                state.compactRequestedAt.set(sessionID, Date.now())
+                capSessionMap(state.compactRequestedAt)
+                void ctx.session
+                  .compact?.({ sessionID })
+                  ?.catch?.(() => {})
+              }
+            }
+          } catch {}
         })
       }
     } catch (err) {
