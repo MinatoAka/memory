@@ -1,4 +1,8 @@
 import { Plugin } from "@opencode/plugin"
+import { spawn } from "node:child_process"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
 import {
   estimateTokens,
   loadEntriesFor,
@@ -71,7 +75,7 @@ export function buildAutoRecallText(root: string, query: string): string {
 }
 
 const MEMORY_INTENT =
-  /\b(memory|memori|recall|remember|ingat|handoff|serah\s+terima|lanjutkan\s+sesi|sesi\s+sebelumnya|session\s+summary|konteks\s+sesi|context\s+pack)\b/i
+  /\b(memory|memori|recall|remember|ingat|handoff|serah\s+terima|lanjutkan\s+sesi|sesi\s+sebelumnya|session\s+summary|konteks\s+sesi|context\s+pack|storage|penyimpanan|housekeeping|vacuum|opencode\.db|ukuran\s+(db|database))\b/i
 
 export function detectMemoryIntent(text: string): boolean {
   return MEMORY_INTENT.test(text)
@@ -160,6 +164,220 @@ function parseScope(input: any, allowed: MemoryScope[], dflt: MemoryScope): Memo
 
 function buildTools(state: State) {
   const { root, options } = state
+
+  // --- Laporan + pemeliharaan penyimpanan opencode.db (read-only /
+  // terkonfirmasi+backup) ------------------------------------------
+  // Plugin tidak bisa mengubah perilaku compaction server OpenCode,
+  // tetapi bisa melaporkan ukuran sesi/DB secara teragregasi dan,
+  // dengan confirm eksplisit, membersihkan baris compaction lama/
+  // gagal + orphan lewat koneksi SQLite dengan backup otomatis —
+  // terenkapsulasi di sini, bukan script SQL ad-hoc agen.
+  const STORAGE_PY = `
+import sqlite3, json, sys, os, datetime
+mode = sys.argv[1]
+db = sys.argv[2]
+opts = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+def file_sizes():
+    out = {}
+    for suffix, key in (("", "db_bytes"), ("-wal", "wal_bytes"), ("-shm", "shm_bytes")):
+        p = db + suffix
+        out[key] = os.path.getsize(p) if os.path.exists(p) else 0
+    return out
+def freelist_bytes(con):
+    try:
+        return con.execute("PRAGMA freelist_count").fetchone()[0] * con.execute("PRAGMA page_size").fetchone()[0]
+    except Exception:
+        return 0
+def count1(con, sql):
+    try:
+        return con.execute(sql).fetchone()[0]
+    except Exception:
+        return 0
+def counts(con):
+    return {
+        "sessions": count1(con, "SELECT count(*) FROM session_v2"),
+        "messages": count1(con, "SELECT count(*) FROM session_message"),
+        "parts": count1(con, "SELECT count(*) FROM session_part"),
+        "compaction_total": count1(con, "SELECT count(*) FROM session_message WHERE type='compaction'"),
+        "compaction_failed": count1(con, "SELECT count(*) FROM session_message WHERE type='compaction' AND json_extract(data,'$.status')='failed'"),
+        "compaction_completed": count1(con, "SELECT count(*) FROM session_message WHERE type='compaction' AND json_extract(data,'$.status')='completed'"),
+        "compaction_superseded": count1(con, "SELECT count(*) FROM session_message m WHERE m.type='compaction' AND json_extract(m.data,'$.status')='completed' AND m.id NOT IN (SELECT id FROM session_message m2 WHERE m2.session_id=m.session_id AND m2.type='compaction' AND json_extract(m2.data,'$.status')='completed' ORDER BY m2.seq DESC LIMIT 1)"),
+        "orphan_messages": count1(con, "SELECT count(*) FROM session_message m WHERE NOT EXISTS (SELECT 1 FROM session_v2 s WHERE s.id=m.session_id)"),
+        "orphan_parts": count1(con, "SELECT count(*) FROM session_part p WHERE NOT EXISTS (SELECT 1 FROM session_v2 s WHERE s.id=p.session_id) OR NOT EXISTS (SELECT 1 FROM session_message m WHERE m.id=p.message_id)"),
+    }
+COMPACT_COND = "type='compaction' AND (json_extract(data,'$.status')='failed' OR (json_extract(data,'$.status')='completed' AND id NOT IN (SELECT id FROM session_message m2 WHERE m2.session_id=session_message.session_id AND m2.type='compaction' AND json_extract(m2.data,'$.status')='completed' ORDER BY m2.seq DESC LIMIT 1)))"
+if mode == "report":
+    con = sqlite3.connect("file:" + db + "?mode=ro", uri=True, timeout=15)
+    top = []
+    try:
+        rows = con.execute("SELECT s.id, s.title, s.directory, (SELECT count(*) FROM session_message m WHERE m.session_id=s.id), (SELECT count(*) FROM session_part p WHERE p.session_id=s.id), COALESCE((SELECT sum(length(m.data)) FROM session_message m WHERE m.session_id=s.id),0) + COALESCE((SELECT sum(length(p.data)) FROM session_part p WHERE p.session_id=s.id),0), (SELECT count(*) FROM session_message m WHERE m.session_id=s.id AND m.type='compaction'), (SELECT count(*) FROM session_message m WHERE m.session_id=s.id AND m.type='compaction' AND json_extract(m.data,'$.status')='failed') FROM session_v2 s ORDER BY 6 DESC LIMIT ?", (int(opts.get("limit", 20)),)).fetchall()
+        top = [{"id": r[0], "title": r[1], "directory": r[2], "messages": r[3], "parts": r[4], "bytes": r[5], "compactions": r[6], "compaction_failed": r[7]} for r in rows]
+    except Exception as e:
+        top = []
+        print(json.dumps({"ok": False, "error": "query sesi gagal: " + str(e)}))
+        raise SystemExit(0)
+    try:
+        integrity = con.execute("PRAGMA quick_check").fetchone()[0]
+    except Exception as e:
+        integrity = "error: " + str(e)
+    print(json.dumps({"ok": True, "sizes": file_sizes(), "freelist_bytes": freelist_bytes(con), "counts": counts(con), "top_sessions": top, "integrity": integrity}))
+    con.close()
+    raise SystemExit(0)
+confirm = bool(opts.get("confirm"))
+threshold = int(opts.get("vacuumThresholdBytes", 10485760))
+if not confirm:
+    con = sqlite3.connect("file:" + db + "?mode=ro", uri=True, timeout=15)
+    print(json.dumps({"ok": True, "dry_run": True, "sizes": file_sizes(), "freelist_bytes": freelist_bytes(con), "counts": counts(con)}))
+    con.close()
+    raise SystemExit(0)
+con = sqlite3.connect(db, timeout=30)
+con.execute("PRAGMA busy_timeout=30000")
+before_sizes = file_sizes()
+before_counts = counts(con)
+before_freelist = freelist_bytes(con)
+backup_path = None
+try:
+    backup_dir = os.path.join(os.path.dirname(db) or ".", "backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = os.path.join(backup_dir, "opencode-backup-" + stamp + ".db")
+    dest = sqlite3.connect(backup_path)
+    con.backup(dest)
+    bcheck = dest.execute("PRAGMA quick_check").fetchone()[0]
+    dest.close()
+    if bcheck != "ok":
+        print(json.dumps({"ok": False, "error": "backup gagal verifikasi quick_check: " + str(bcheck), "backup_path": backup_path}))
+        raise SystemExit(0)
+except SystemExit:
+    raise
+except Exception as e:
+    print(json.dumps({"ok": False, "error": "backup gagal: " + str(e)}))
+    raise SystemExit(0)
+cur = con.cursor()
+cur.execute("BEGIN IMMEDIATE")
+cur.execute("DELETE FROM session_part WHERE message_id IN (SELECT id FROM session_message WHERE " + COMPACT_COND + ") OR session_id NOT IN (SELECT id FROM session_v2) OR message_id NOT IN (SELECT id FROM session_message)")
+parts_deleted = cur.rowcount
+cur.execute("DELETE FROM session_message WHERE " + COMPACT_COND)
+compaction_deleted = cur.rowcount
+cur.execute("DELETE FROM session_message WHERE session_id NOT IN (SELECT id FROM session_v2)")
+orphan_deleted = cur.rowcount
+con.commit()
+try:
+    crow = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    checkpoint_busy = bool(crow[0]) if crow else False
+except Exception:
+    checkpoint_busy = True
+try:
+    integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
+except Exception as e:
+    integrity = "error: " + str(e)
+vacuum_done = False
+vacuum_error = None
+if freelist_bytes(con) >= threshold:
+    try:
+        con.execute("VACUUM")
+        vacuum_done = True
+    except Exception as e:
+        vacuum_error = str(e)
+print(json.dumps({"ok": True, "dry_run": False, "backup_path": backup_path, "deleted": {"parts": parts_deleted, "compaction": compaction_deleted, "orphan_messages": orphan_deleted}, "counts_before": before_counts, "counts_after": counts(con), "sizes_before": before_sizes, "freelist_before": before_freelist, "sizes_after": file_sizes(), "freelist_after": freelist_bytes(con), "checkpoint_busy": checkpoint_busy, "integrity": integrity, "vacuum_done": vacuum_done, "vacuum_error": vacuum_error}))
+con.close()
+`
+
+  const defaultOpencodeDbPath = (): string => {
+    const dataHome = process.env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), ".local", "share")
+    return path.join(dataHome, "opencode", "opencode.db")
+  }
+
+  const runStorageScript = (
+    mode: "report" | "maintain",
+    dbPath: string,
+    opts: Record<string, unknown>,
+  ): Promise<{ ok: boolean; [k: string]: unknown }> =>
+    new Promise((resolve) => {
+      if (!fs.existsSync(dbPath)) {
+        resolve({ ok: false, error: `file db tidak ditemukan: ${dbPath}` })
+        return
+      }
+      const child = spawn("python3", ["-c", STORAGE_PY, mode, dbPath, JSON.stringify(opts)], {
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+      let stdout = ""
+      let stderr = ""
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL")
+        } catch {}
+      }, 180000)
+      timer.unref?.()
+      child.stdout?.on("data", (d: Buffer) => {
+        stdout = (stdout + d.toString()).slice(-2000000)
+      })
+      child.stderr?.on("data", (d: Buffer) => {
+        stderr = (stderr + d.toString()).slice(-4000)
+      })
+      child.on("error", (err) => {
+        clearTimeout(timer)
+        resolve({ ok: false, error: `python3 tidak bisa dijalankan: ${err.message}` })
+      })
+      child.on("close", (code) => {
+        clearTimeout(timer)
+        const lines = stdout.trim().split("\n").filter(Boolean)
+        const last = lines[lines.length - 1]
+        if (last) {
+          try {
+            resolve(JSON.parse(last) as { ok: boolean; [k: string]: unknown })
+            return
+          } catch {}
+        }
+        resolve({
+          ok: false,
+          error: `script storage keluar tanpa JSON (exit ${code})${stderr.trim() ? ` — ${stderr.trim().split("\n").slice(-2).join(" | ").slice(0, 300)}` : ""}`,
+        })
+      })
+    })
+
+  const resolveDbPath = (input: any): string => {
+    const raw = typeof input?.dbPath === "string" && input.dbPath.trim() ? input.dbPath.trim() : ""
+    return raw ? (path.isAbsolute(raw) ? raw : path.resolve(root, raw)) : defaultOpencodeDbPath()
+  }
+
+  const clampNum = (v: unknown, dflt: number, min: number, max: number): number => {
+    const n = typeof v === "number" && Number.isFinite(v) ? Math.round(v) : dflt
+    return Math.min(max, Math.max(min, n))
+  }
+
+  const storageTool = async (input: any) => {
+    const dbPath = resolveDbPath(input)
+    const limit = clampNum(input?.limit, 20, 1, 100)
+    const warnMB = typeof input?.warnSessionMB === "number" && Number.isFinite(input.warnSessionMB) && input.warnSessionMB > 0 ? input.warnSessionMB : 10
+    const r = await runStorageScript("report", dbPath, { limit })
+    if (!r.ok) return jsonResult({ ok: false, error: String(r.error ?? "laporan storage gagal"), db_path: dbPath })
+    const top = (r.top_sessions as { id: string; title?: string; bytes?: number }[] | undefined) ?? []
+    const oversized = top.filter((s) => (s.bytes ?? 0) > warnMB * 1024 * 1024)
+    return jsonResult({
+      ok: true,
+      db_path: dbPath,
+      sizes: r.sizes,
+      freelist_bytes: r.freelist_bytes,
+      counts: r.counts,
+      integrity: r.integrity,
+      top_sessions: top,
+      oversized_sessions: oversized.map((s) => ({ id: s.id, title: s.title ?? "", bytes: s.bytes ?? 0, warn_mb: warnMB })),
+    })
+  }
+
+  const maintenanceTool = async (input: any) => {
+    const dbPath = resolveDbPath(input)
+    const vacuumMB =
+      typeof input?.vacuumThresholdMB === "number" && Number.isFinite(input.vacuumThresholdMB) && input.vacuumThresholdMB >= 0
+        ? input.vacuumThresholdMB
+        : 10
+    const r = await runStorageScript("maintain", dbPath, {
+      confirm: input?.confirm === true,
+      vacuumThresholdBytes: Math.round(vacuumMB * 1024 * 1024),
+    })
+    return jsonResult({ ...r, db_path: dbPath, dry_run: input?.confirm !== true })
+  }
 
   const record = async (input: any) => {
     const key = str(input?.key).toLowerCase()
@@ -417,7 +635,7 @@ function buildTools(state: State) {
     return jsonResult({ ok: true, total: remainingTotal, candidates, removed })
   }
 
-  return { record, recall, handoff, context: contextPack, budget, prune }
+  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool }
 }
 
 export default Plugin.define({
@@ -771,6 +989,80 @@ export default Plugin.define({
         },
         options: { namespace: "memory", codemode: true },
         execute: tools.prune,
+      })
+      editor.add({
+        name: "storage",
+        description:
+          "Read-only report of the OpenCode session database: file/WAL sizes, freelist bytes, row counts, compaction rows by status per top sessions, orphan counts, and sessions over a size threshold. Aggregation is done server-side in one call.",
+        input: {
+          type: "object",
+          properties: {
+            dbPath: { type: "string", description: "Database path (default: ~/.local/share/opencode/opencode.db)" },
+            limit: { type: "integer", minimum: 1, maximum: 100, description: "Top sessions to list (default 20)" },
+            warnSessionMB: { type: "number", description: "Flag sessions larger than this as oversized (default 10)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            db_path: { type: "string" },
+            sizes: { type: "object", additionalProperties: true },
+            freelist_bytes: { type: "number" },
+            counts: { type: "object", additionalProperties: true },
+            integrity: { type: "string" },
+            top_sessions: { type: "array", items: { type: "object", additionalProperties: true } },
+            oversized_sessions: { type: "array", items: { type: "object", additionalProperties: true } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.storage,
+      })
+      editor.add({
+        name: "maintenance",
+        description:
+          "Safe one-call database housekeeping (dry-run by default): reports orphan rows and superseded/failed compaction rows; with confirm:true it backs up the DB first, deletes those rows (keeping the latest completed compaction per session), checkpoints the WAL, vacuums when freelist exceeds the threshold, and verifies integrity. Returns before/after sizes and deleted counts.",
+        input: {
+          type: "object",
+          properties: {
+            confirm: { type: "boolean", description: "Actually delete + checkpoint/vacuum (default false: report only)" },
+            vacuumThresholdMB: { type: "number", minimum: 0, description: "Vacuum when freelist reaches this many MB (default 10)" },
+            dbPath: { type: "string", description: "Database path (default: ~/.local/share/opencode/opencode.db)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            dry_run: { type: "boolean" },
+            db_path: { type: "string" },
+            backup_path: { type: "string" },
+            deleted: { type: "object", additionalProperties: true },
+            counts_before: { type: "object", additionalProperties: true },
+            counts_after: { type: "object", additionalProperties: true },
+            sizes_before: { type: "object", additionalProperties: true },
+            sizes_after: { type: "object", additionalProperties: true },
+            freelist_before: { type: "number" },
+            freelist_after: { type: "number" },
+            checkpoint_busy: { type: "boolean" },
+            integrity: { type: "string" },
+            vacuum_done: { type: "boolean" },
+            vacuum_error: { type: "string" },
+            counts: { type: "object", additionalProperties: true },
+            sizes: { type: "object", additionalProperties: true },
+            freelist_bytes: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.maintenance,
       })
     })
   },

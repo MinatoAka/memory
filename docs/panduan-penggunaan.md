@@ -128,6 +128,41 @@ default / `global` / `all`); kandidat selalu disertai field
 `scope`-nya masing-masing. Dengan `confirm: true`, tepat
 kandidat itulah yang dihapus dari banknya dan sisanya ditulis ulang.
 
+### `memory_storage` `{dbPath?, limit?, warnSessionMB?}` → `{ok, db_path, sizes, freelist_bytes, counts, integrity, top_sessions, oversized_sessions}`
+
+Laporan read-only satu panggilan atas database sesi OpenCode
+(`~/.local/share/opencode/opencode.db`): ukuran file DB/WAL/SHM,
+freelist, total sesi/pesan/part, baris compaction per status
+(total/completed/failed/superseded), jumlah orphan, daftar sesi
+tergemuk (pesan/part/byte + jumlah compaction), dan sesi yang
+melewati ambang `warnSessionMB` (default 10 MB). Agregasinya
+dihitung server-side (query baca-saja); tidak ada yang diubah.
+
+### `memory_maintenance` `{confirm?, vacuumThresholdMB?, dbPath?}` → `{ok, dry_run, backup_path?, deleted?, counts_before/after, sizes_before/after, freelist_before/after, checkpoint_busy, integrity, vacuum_done}`
+
+Pemeliharaan terkonfirmasi satu panggilan, menggantikan script SQL
+ad-hoc agen ke file DB yang sedang dipakai server:
+
+- Tanpa `confirm`: dry-run — hanya melaporkan hitungan kandidat
+  (persis seperti `memory_storage`, tanpa menghapus apa pun).
+- Dengan `confirm: true`: **backup otomatis dulu** (terverifikasi
+  `quick_check`, tersimpan di folder `backups/` sebelah DB), lalu
+  dalam satu transaksi: hapus baris compaction `failed` dan
+  compaction `completed` yang sudah tergantikan (selalu
+  dipertahankan compaction completed terbaru per sesi — praktis
+  ≤1 compaction hidup per sesi), hapus pesan/part orphan (sesinya
+  sudah tidak ada). Setelah commit: `wal_checkpoint(TRUNCATE)`,
+  `integrity_check`, dan `VACUUM` hanya bila freelist ≥
+  `vacuumThresholdMB` (default 10 MB). Hasilnya terstruktur:
+  MB sebelum/sesudah, baris terhapus per kategori, status
+  integritas, dan status vacuum.
+
+Batasan jujur: pruning *otomatis terjadwal di dalam server*
+setiap compaction selesai adalah wewenang core OpenCode (plugin
+tidak bisa mengubah penyimpanan server dari API resmi); tool ini
+adalah jalur aman yang terenkapsulasi untuk melakukannya
+on-demand dengan backup + konfirmasi.
+
 ## Workflow yang disarankan
 
 1. **Selama sesi**: setiap keputusan penting selesai, catat atomik

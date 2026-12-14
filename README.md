@@ -35,6 +35,8 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 | `memory_context` | Paket konteks ringkas: handoff terakhir + memori relevan (± estimasi token) — pengganti murah untuk membaca ulang riwayat proyek. |
 | `memory_budget` | Estimasi ukuran konteks sesi ini dari hook context, dibandingkan anggaran `budgetTokens`. |
 | `memory_prune` | Laporkan ingatan usang/duplikat; hapus hanya bila `confirm: true`. |
+| `memory_storage` | Laporan ukuran DB sesi OpenCode: file/WAL/freelist, sesi tergemuk, compaction per status, orphan — read-only satu panggilan. |
+| `memory_maintenance` | Pemeliharaan DB terkonfirmasi: backup otomatis, prune compaction lama/gagal + orphan, checkpoint + vacuum bila freelist besar, verifikasi integritas. |
 
 ## Struktur
 
@@ -45,7 +47,7 @@ memory/
 ├── src/
 │   ├── index.ts               Registrasi plugin, 6 tool, hook auto on/off + budget, slash command
 │   └── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
-├── test/memory.test.ts        19 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction)
+├── test/memory.test.ts        21 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/maintenance fixture)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

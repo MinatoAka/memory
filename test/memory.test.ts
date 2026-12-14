@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
@@ -78,14 +79,23 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
 }
 
 describe("wiring + auto on/off", () => {
-  test("enam tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
+  test("delapan tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     assert.equal(resolveOptions({}).budgetTokens, 120000)
     const { defs, commands } = await loadPlugin(tempRoot())
     assert.deepEqual(
       [...defs.keys()].sort(),
-      ["memory_budget", "memory_context", "memory_handoff", "memory_prune", "memory_recall", "memory_record"],
+      [
+        "memory_budget",
+        "memory_context",
+        "memory_handoff",
+        "memory_maintenance",
+        "memory_prune",
+        "memory_recall",
+        "memory_record",
+        "memory_storage",
+      ],
     )
     assert.ok(commands.has("memory-on"))
     assert.ok(commands.has("memory-off"))
@@ -455,5 +465,77 @@ describe("scope global", () => {
       assert.equal(loadEntriesFor(root, "global").length, 0)
       assert.equal(loadEntries(root).length, 1)
     })
+  })
+})
+
+describe("storage report + maintenance db (fixture sqlite)", () => {
+  function fixtureDb(): string {
+    const dir = tempRoot()
+    const dbPath = path.join(dir, "opencode.db")
+    const py = [
+      "import sqlite3, sys",
+      "con = sqlite3.connect(sys.argv[1])",
+      "con.execute('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT)')",
+      "con.execute('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)')",
+      "con.execute('CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)')",
+      "con.execute(\"INSERT INTO session_v2 VALUES ('s1','Gemuk','/tmp/x')\")",
+      "con.execute(\"INSERT INTO session_v2 VALUES ('s2','Kecil','/tmp/y')\")",
+      "rows = [",
+      " ('c-old','s1','compaction',1,'{\"status\":\"completed\",\"summary\":\"lama\"}'),",
+      " ('c-fail','s1','compaction',2,'{\"status\":\"failed\",\"summary\":\"\"}'),",
+      " ('c-new','s1','compaction',3,'{\"status\":\"completed\",\"summary\":\"baru\"}'),",
+      " ('m1','s1','user',4,'{\"content\":\"x\"}'),",
+      " ('m2','s2','user',1,'{\"content\":\"y\"}'),",
+      " ('m-orphan','s-hilang','user',5,'{\"content\":\"z\"}'),",
+      "]",
+      "con.executemany('INSERT INTO session_message (id,session_id,type,seq,time_created,time_updated,data) VALUES (?,?,?,?,0,0,?)', rows)",
+      "parts = [('c-old','s1'),('c-fail','s1'),('c-new','s1'),('m-orphan','s-hilang'),('m-hilang','s1')]",
+      "con.executemany('INSERT INTO session_part (message_id,session_id,ordinal,type,call_id,time_created,time_updated,data) VALUES (?,?,?,?,NULL,0,0,?)', [(m,s,0,'text','{\"text\":\"'+('p'*3000)+'\"}') for m,s in parts])",
+      "con.commit(); con.close()",
+      "",
+    ].join("\n")
+    execFileSync("python3", ["-c", py, dbPath], { stdio: "pipe" })
+    return dbPath
+  }
+
+  test("storage: agregasi ukuran + compaction + oversized tanpa mengubah apa pun", async () => {
+    const dbPath = fixtureDb()
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const out = await call("memory_storage", { dbPath, warnSessionMB: 0.001 })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.counts.sessions, 2)
+    assert.equal(out.counts.compaction_total, 3)
+    assert.equal(out.counts.compaction_failed, 1)
+    assert.equal(out.counts.compaction_superseded, 1)
+    assert.equal(out.counts.orphan_messages, 1)
+    assert.equal(out.top_sessions[0].id, "s1")
+    assert.ok(out.oversized_sessions.some((s: any) => s.id === "s1"))
+    assert.equal(out.integrity, "ok")
+  })
+
+  test("maintenance dry-run tidak menghapus; confirm menghapus superseded+failed+orphan dengan backup", async () => {
+    const dbPath = fixtureDb()
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const dry = await call("memory_maintenance", { dbPath })
+    assert.equal(dry.ok, true, JSON.stringify(dry))
+    assert.equal(dry.dry_run, true)
+    assert.equal(dry.counts.compaction_total, 3)
+
+    const done = await call("memory_maintenance", { dbPath, confirm: true, vacuumThresholdMB: 0 })
+    assert.equal(done.ok, true, JSON.stringify(done))
+    assert.equal(done.dry_run, false)
+    assert.ok(typeof done.backup_path === "string" && fs.existsSync(done.backup_path), JSON.stringify(done))
+    assert.equal(done.deleted.compaction, 2) // c-old superseded + c-fail
+    assert.equal(done.deleted.orphan_messages, 1)
+    assert.equal(done.integrity, "ok")
+    assert.equal(done.counts_after.compaction_total, 1)
+
+    const after = await call("memory_storage", { dbPath })
+    assert.equal(after.counts.compaction_total, 1)
+    assert.equal(after.counts.compaction_failed, 0)
+    assert.equal(after.counts.orphan_messages, 0)
+    assert.equal(after.counts.orphan_parts, 0)
   })
 })
