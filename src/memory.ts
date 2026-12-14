@@ -1,4 +1,5 @@
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 
 // Penyimpanan ingatan proyek di .agent-memory/ (file teks biasa, bukan
@@ -30,13 +31,25 @@ const DIR = ".agent-memory"
 const MEMORIES_FILE = "memories.jsonl"
 const HANDOFF_FILE = "handoff.json"
 
+export type MemoryScope = "project" | "global"
+
 function storeDir(root: string): string {
   return path.join(path.resolve(root), DIR)
 }
 
-export function loadEntries(root: string): MemoryEntry[] {
+/** Bank global lintas proyek: $XDG_CONFIG_HOME/opencode/memory (fallback ~/.config/opencode/memory). */
+export function globalStoreDir(): string {
+  const base = process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config")
+  return path.join(base, "opencode", "memory")
+}
+
+export function storeDirFor(root: string, scope: MemoryScope): string {
+  return scope === "global" ? globalStoreDir() : storeDir(root)
+}
+
+function loadEntriesFromDir(dir: string): MemoryEntry[] {
   try {
-    const text = fs.readFileSync(path.join(storeDir(root), MEMORIES_FILE), "utf8")
+    const text = fs.readFileSync(path.join(dir, MEMORIES_FILE), "utf8")
     const entries: MemoryEntry[] = []
     for (const line of text.split("\n")) {
       const trimmed = line.trim()
@@ -64,14 +77,29 @@ export function loadEntries(root: string): MemoryEntry[] {
   }
 }
 
-export function saveEntries(root: string, entries: MemoryEntry[]): void {
-  const dir = storeDir(root)
+export function loadEntries(root: string): MemoryEntry[] {
+  return loadEntriesFromDir(storeDir(root))
+}
+
+export function loadEntriesFor(root: string, scope: MemoryScope): MemoryEntry[] {
+  return loadEntriesFromDir(storeDirFor(root, scope))
+}
+
+function saveEntriesToDir(dir: string, entries: MemoryEntry[]): void {
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, MEMORIES_FILE)
   const tmp = `${file}.tmp-${process.pid}`
   const text = entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : "")
   fs.writeFileSync(tmp, text, "utf8")
   fs.renameSync(tmp, file)
+}
+
+export function saveEntries(root: string, entries: MemoryEntry[]): void {
+  saveEntriesToDir(storeDir(root), entries)
+}
+
+export function saveEntriesFor(root: string, scope: MemoryScope, entries: MemoryEntry[]): void {
+  saveEntriesToDir(storeDirFor(root, scope), entries)
 }
 
 export function loadHandoff(root: string): Handoff | undefined {

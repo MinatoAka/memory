@@ -1,6 +1,6 @@
 {
   "name": "opencode-memory",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Memory tools untuk OpenCode: ingatan proyek selektif (record/recall), handoff sesi, paket konteks ringkas, anggaran konteks, dan prune — hemat token antar-sesi.",
   "type": "module",
   "license": "MIT",

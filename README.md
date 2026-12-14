@@ -29,7 +29,7 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 
 | Tool | Fungsi singkat |
 |---|---|
-| `memory_record` | Simpan satu pengetahuan awet per slug kunci (keputusan, konvensi, gotcha) — konten yang terlihat seperti kredensial ditolak, tidak pernah disimpan. |
+| `memory_record` | Simpan satu pengetahuan awet per slug kunci (keputusan, konvensi, gotcha) — konten yang terlihat seperti kredensial ditolak, tidak pernah disimpan. Scope `project` (default) atau `global` (lintas proyek). |
 | `memory_recall` | Tarik hanya entri paling relevan untuk query saat ini (skor kata deterministik), lengkap dengan tanda uses terbaca untuk pruning nanti. |
 | `memory_handoff` | Simpan ringkasan akhir sesi terstruktur: goal, done, decisions + alasannya, files, next steps, pitfalls. |
 | `memory_context` | Paket konteks ringkas: handoff terakhir + memori relevan (± estimasi token) — pengganti murah untuk membaca ulang riwayat proyek. |
@@ -45,7 +45,7 @@ memory/
 ├── src/
 │   ├── index.ts               Registrasi plugin, 6 tool, hook auto on/off + budget, slash command
 │   └── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
-├── test/memory.test.ts        13 test (pure logic + wiring + hook + bank bahan asli + auto-recall)
+├── test/memory.test.ts        15 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

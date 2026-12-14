@@ -46,7 +46,13 @@ tidak ingin suntikan otomatis apa pun.
 
 ## Tool
 
-### `memory_record` `{key, content, tags?}` → `{ok, key, replaced, total}`
+### `memory_record` `{key, content, tags?, scope?}` → `{ok, key, scope, replaced, total}`
+
+`scope` adalah `project` (default, bank `.agent-memory/` proyek ini)
+atau `global` (bank bersama di `~/.config/opencode/memory/`, berlaku
+lintas proyek — cocok untuk gotcha API/konvensi fleet yang sama di
+banyak repo). Kunci yang sama di kedua scope adalah entri berbeda;
+saat recall digabung, entri project menang.
 
 Menyimpan satu pengetahuan atomik per slug kunci (huruf kecil
 `[a-z0-9-_:.]`, maks. 80 char). Content wajib 10–2000 karakter —
@@ -55,9 +61,13 @@ lama (`replaced: true`) dan mempertahankan `createdAt`/`uses`-nya.
 Konten yang terlihat seperti kredensial (private key, token API,
 assignment `password=`/`api_key=` ber-quote, URL berkredensial)
 **ditolak tanpa menyimpan apa pun** dan nilainya tidak pernah ikut
-ke pesan error. Tersimpan di `.agent-memory/memories.jsonl`.
+ke pesan error. Tersimpan di `.agent-memory/memories.jsonl`
+(scope `project`) atau bank global (scope `global`).
 
-### `memory_recall` `{query, limit?}` → `{ok, total, results:[{key,tags,score,updated_at,content}]}`
+### `memory_recall` `{query, limit?, scope?}` → `{ok, total, results:[{key,scope,tags,score,updated_at,content}]}`
+
+`scope` memilih bank yang dicari: `project`, `global`, atau `all`
+(default `all`, dengan entri project menang pada kunci yang sama).
 
 Mencari entri bank berdasarkan kata kunci query (tokenisasi +
 stopword ID/EN dibuang): skor dari kecocokan nama kunci (paling
@@ -97,13 +107,15 @@ estimasi token kasar), dibandingkan `budgetTokens` dari config:
 
 Belum ada pengukuran untuk sesi ini → `ok:false` dengan penjelasan.
 
-### `memory_prune` `{maxAgeDays?, confirm?}`
+### `memory_prune` `{maxAgeDays?, confirm?, scope?}`
 
 Melaporkan kandidat pembersihan tanpa menghapus apa pun:
 entri yang tidak dipakai/diperbarui lebih lama dari ambang hari
 (default 90) dan entri duplikat konten (yang dipertahankan adalah
-yang paling baru diperbarui). Dengan `confirm: true`, tepat
-kandidat itulah yang dihapus dari bank dan sisanya ditulis ulang.
+yang paling baru diperbarui). `scope` memilih banknya (`project`
+default / `global` / `all`); kandidat selalu disertai field
+`scope`-nya masing-masing. Dengan `confirm: true`, tepat
+kandidat itulah yang dihapus dari banknya dan sisanya ditulis ulang.
 
 ## Workflow yang disarankan
 

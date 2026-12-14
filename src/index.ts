@@ -1,14 +1,15 @@
 import { Plugin } from "@opencode/plugin"
 import {
   estimateTokens,
-  loadEntries,
+  loadEntriesFor,
   loadHandoff,
   looksLikeSecret,
   recallEntries,
-  saveEntries,
+  saveEntriesFor,
   saveHandoff,
   type Handoff,
   type MemoryEntry,
+  type MemoryScope,
 } from "./memory.ts"
 
 // Memory tools: ingatan proyek selektif untuk sesi agent.
@@ -50,7 +51,10 @@ export function buildAutoRecallText(root: string, query: string): string {
     if (handoff.pitfalls.length) lines.push(`Pitfalls: ${handoff.pitfalls.join(" | ")}`)
     parts.push(lines.join("\n"))
   }
-  const entries = loadEntries(root)
+  const byKey = new Map<string, MemoryEntry>()
+  for (const e of loadEntriesFor(root, "global")) byKey.set(e.key, e)
+  for (const e of loadEntriesFor(root, "project")) byKey.set(e.key, e)
+  const entries = [...byKey.values()]
   const recalled = query ? recallEntries(entries, query, 5) : []
   if (recalled.length) {
     parts.push(
@@ -131,6 +135,24 @@ function truncate(s: string, n: number): string {
   return s.length <= n ? s : `${s.slice(0, n)}…`
 }
 
+/** Gabung bank project+global; kunci yang sama dimenangkan entri project. */
+function mergedEntries(root: string, scopes: MemoryScope[]): { entry: MemoryEntry; scope: MemoryScope }[] {
+  const byKey = new Map<string, { entry: MemoryEntry; scope: MemoryScope }>()
+  if (scopes.includes("global")) {
+    for (const entry of loadEntriesFor(root, "global")) byKey.set(entry.key, { entry, scope: "global" })
+  }
+  if (scopes.includes("project")) {
+    for (const entry of loadEntriesFor(root, "project")) byKey.set(entry.key, { entry, scope: "project" })
+  }
+  return [...byKey.values()]
+}
+
+function parseScope(input: any, allowed: MemoryScope[], dflt: MemoryScope): MemoryScope | undefined {
+  const raw = str(input?.scope)
+  if (!raw) return dflt
+  return (allowed as string[]).includes(raw) ? (raw as MemoryScope) : undefined
+}
+
 function buildTools(state: State) {
   const { root, options } = state
 
@@ -150,8 +172,12 @@ function buildTools(state: State) {
     if (secretType) {
       return jsonResult({ ok: false, key, total: 0, error: `konten terlihat mengandung kredensial (tipe: ${secretType}) — tidak disimpan` })
     }
+    const scope = parseScope(input, ["project", "global"], "project")
+    if (!scope) {
+      return jsonResult({ ok: false, key, total: 0, error: 'scope harus "project" atau "global"' })
+    }
     const now = new Date().toISOString()
-    const entries = loadEntries(root)
+    const entries = loadEntriesFor(root, scope)
     const existing = entries.find((e) => e.key === key)
     const entry: MemoryEntry = {
       key,
@@ -164,35 +190,48 @@ function buildTools(state: State) {
     }
     const next = existing ? entries.map((e) => (e.key === key ? entry : e)) : [...entries, entry]
     try {
-      saveEntries(root, next)
+      saveEntriesFor(root, scope, next)
     } catch (err) {
       return jsonResult({ ok: false, key, total: entries.length, error: `gagal menyimpan memori: ${(err as Error).message}` })
     }
-    return jsonResult({ ok: true, key, replaced: !!existing, total: next.length })
+    return jsonResult({ ok: true, key, scope, replaced: !!existing, total: next.length })
   }
 
   const recall = async (input: any, ctx: any) => {
     const query = str(input?.query)
     if (!query) return jsonResult({ ok: false, results: [], total: 0, error: "query kosong" })
+    const scopeRaw = str(input?.scope)
+    if (scopeRaw && scopeRaw !== "project" && scopeRaw !== "global" && scopeRaw !== "all") {
+      return jsonResult({ ok: false, results: [], total: 0, error: 'scope harus "project", "global", atau "all"' })
+    }
+    const scopes: MemoryScope[] = scopeRaw === "project" ? ["project"] : scopeRaw === "global" ? ["global"] : ["project", "global"]
     const limit = typeof input?.limit === "number" && Number.isFinite(input.limit) ? Math.min(10, Math.max(1, Math.round(input.limit))) : 5
-    const entries = loadEntries(root)
-    const scored = recallEntries(entries, query, limit)
+    const merged = mergedEntries(root, scopes)
+    const scored = recallEntries(merged.map((m) => m.entry), query, limit)
     const now = new Date().toISOString()
     if (scored.length) {
-      const usedKeys = new Set(scored.map((s) => s.entry.key))
-      try {
-        saveEntries(
-          root,
-          entries.map((e) => (usedKeys.has(e.key) ? { ...e, uses: e.uses + 1, lastUsedAt: now } : e)),
-        )
-      } catch {}
+      const scopeByKey = new Map(merged.map((m) => [m.entry.key, m.scope]))
+      for (const scope of scopes) {
+        const list = loadEntriesFor(root, scope)
+        const usedHere = scored.filter((s) => scopeByKey.get(s.entry.key) === scope)
+        if (!usedHere.length) continue
+        const usedKeys = new Set(usedHere.map((s) => s.entry.key))
+        try {
+          saveEntriesFor(
+            root,
+            scope,
+            list.map((e) => (usedKeys.has(e.key) ? { ...e, uses: e.uses + 1, lastUsedAt: now } : e)),
+          )
+        } catch {}
+      }
     }
     void ctx
     return jsonResult({
       ok: true,
-      total: entries.length,
+      total: merged.length,
       results: scored.map((s) => ({
         key: s.entry.key,
+        scope: merged.find((m) => m.entry.key === s.entry.key)?.scope ?? "project",
         tags: s.entry.tags,
         score: s.score,
         updated_at: s.entry.updatedAt,
@@ -236,8 +275,8 @@ function buildTools(state: State) {
   const contextPack = async (input: any) => {
     const handoffData = loadHandoff(root)
     const query = str(input?.query) || handoffData?.goal || ""
-    const entries = loadEntries(root)
-    const recalled = query ? recallEntries(entries, query, 5) : []
+    const merged = mergedEntries(root, ["project", "global"])
+    const recalled = query ? recallEntries(merged.map((m) => m.entry), query, 5) : []
     const pack: Record<string, unknown> = {
       ...(handoffData
         ? {
@@ -254,6 +293,7 @@ function buildTools(state: State) {
         : {}),
       memories: recalled.map((s) => ({
         key: s.entry.key,
+        scope: merged.find((m) => m.entry.key === s.entry.key)?.scope ?? "project",
         tags: s.entry.tags,
         content: truncate(s.entry.content, 400),
       })),
@@ -299,43 +339,61 @@ function buildTools(state: State) {
         ? Math.round(input.maxAgeDays)
         : 90
     const confirm = input?.confirm === true
-    const entries = loadEntries(root)
+    const scopeRaw = str(input?.scope)
+    if (scopeRaw && scopeRaw !== "project" && scopeRaw !== "global" && scopeRaw !== "all") {
+      return jsonResult({ ok: false, total: 0, candidates: [], removed: 0, error: 'scope harus "project", "global", atau "all"' })
+    }
+    const scopes: MemoryScope[] = scopeRaw === "global" ? ["global"] : scopeRaw === "all" ? ["project", "global"] : ["project"]
     const cutoff = Date.now() - maxAgeDays * 86400000
-    const byContent = new Map<string, MemoryEntry[]>()
-    for (const e of entries) {
-      const norm = e.content.trim().toLowerCase()
-      if (!byContent.has(norm)) byContent.set(norm, [])
-      byContent.get(norm)!.push(e)
-    }
-    const candidates: { key: string; reason: string; updated_at: string }[] = []
-    const candidateKeys = new Set<string>()
-    for (const e of entries) {
-      const stamp = Date.parse(e.lastUsedAt ?? e.updatedAt ?? e.createdAt)
-      if (Number.isFinite(stamp) && stamp < cutoff) {
-        candidates.push({ key: e.key, reason: `tidak dipakai/diperbarui >${maxAgeDays} hari`, updated_at: e.updatedAt })
-        candidateKeys.add(e.key)
+    const candidates: { key: string; scope: MemoryScope; reason: string; updated_at: string }[] = []
+    const keysByScope = new Map<MemoryScope, Set<string>>()
+    let totalBefore = 0
+    for (const scope of scopes) {
+      const entries = loadEntriesFor(root, scope)
+      totalBefore += entries.length
+      const keys = new Set<string>()
+      keysByScope.set(scope, keys)
+      for (const e of entries) {
+        const stamp = Date.parse(e.lastUsedAt ?? e.updatedAt ?? e.createdAt)
+        if (Number.isFinite(stamp) && stamp < cutoff) {
+          candidates.push({ key: e.key, scope, reason: `tidak dipakai/diperbarui >${maxAgeDays} hari`, updated_at: e.updatedAt })
+          keys.add(e.key)
+        }
       }
-    }
-    for (const group of byContent.values()) {
-      if (group.length < 2) continue
-      const sorted = [...group].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-      const [keep, ...dupes] = sorted
-      for (const dup of dupes) {
-        if (candidateKeys.has(dup.key)) continue
-        candidates.push({ key: dup.key, reason: `konten duplikat dari ${keep.key}`, updated_at: dup.updatedAt })
-        candidateKeys.add(dup.key)
+      const byContent = new Map<string, MemoryEntry[]>()
+      for (const e of entries) {
+        const norm = e.content.trim().toLowerCase()
+        if (!byContent.has(norm)) byContent.set(norm, [])
+        byContent.get(norm)!.push(e)
+      }
+      for (const group of byContent.values()) {
+        if (group.length < 2) continue
+        const sorted = [...group].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+        const [keep, ...dupes] = sorted
+        for (const dup of dupes) {
+          if (keys.has(dup.key)) continue
+          candidates.push({ key: dup.key, scope, reason: `konten duplikat dari ${keep.key}`, updated_at: dup.updatedAt })
+          keys.add(dup.key)
+        }
       }
     }
     if (!confirm) {
-      return jsonResult({ ok: true, total: entries.length, candidates, removed: 0 })
+      return jsonResult({ ok: true, total: totalBefore, candidates, removed: 0 })
     }
-    const remaining = entries.filter((e) => !candidateKeys.has(e.key))
+    let removed = 0
+    let remainingTotal = 0
     try {
-      saveEntries(root, remaining)
+      for (const scope of scopes) {
+        const keys = keysByScope.get(scope)!
+        const remaining = loadEntriesFor(root, scope).filter((e) => !keys.has(e.key))
+        remainingTotal += remaining.length
+        removed += keys.size
+        saveEntriesFor(root, scope, remaining)
+      }
     } catch (err) {
-      return jsonResult({ ok: false, total: entries.length, candidates, removed: 0, error: `gagal menyimpan hasil prune: ${(err as Error).message}` })
+      return jsonResult({ ok: false, total: totalBefore, candidates, removed: 0, error: `gagal menyimpan hasil prune: ${(err as Error).message}` })
     }
-    return jsonResult({ ok: true, total: remaining.length, candidates, removed: candidateKeys.size })
+    return jsonResult({ ok: true, total: remainingTotal, candidates, removed })
   }
 
   return { record, recall, handoff, context: contextPack, budget, prune }
@@ -506,6 +564,7 @@ export default Plugin.define({
             key: { type: "string", description: "Slug key, e.g. deploy-flow or db-choice" },
             content: { type: "string", description: "The knowledge, max 2000 chars" },
             tags: { type: "array", items: { type: "string" } },
+            scope: { type: "string", enum: ["project", "global"], description: "project (default, in this repo) or global (shared across projects)" },
           },
           required: ["key", "content"],
           additionalProperties: false,
@@ -515,6 +574,7 @@ export default Plugin.define({
           properties: {
             ok: { type: "boolean" },
             key: { type: "string" },
+            scope: { type: "string" },
             replaced: { type: "boolean" },
             total: { type: "number" },
             error: { type: "string" },
@@ -534,6 +594,7 @@ export default Plugin.define({
           properties: {
             query: { type: "string", description: "What you need to know for the current task" },
             limit: { type: "integer", minimum: 1, maximum: 10 },
+            scope: { type: "string", enum: ["project", "global", "all"], description: "Which banks to search (default all; project entries win key ties)" },
           },
           required: ["query"],
           additionalProperties: false,
@@ -640,6 +701,7 @@ export default Plugin.define({
           properties: {
             maxAgeDays: { type: "integer", minimum: 0, description: "Staleness threshold in days (default 90)" },
             confirm: { type: "boolean", description: "Actually delete the candidates (default false: report only)" },
+            scope: { type: "string", enum: ["project", "global", "all"], description: "Which banks to prune (default project)" },
           },
           additionalProperties: false,
         },

@@ -4,7 +4,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import plugin, { detectMemoryIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { loadEntries, looksLikeSecret, recallEntries, saveEntries, tokenize } from "../src/memory.ts"
+import { loadEntries, loadEntriesFor, looksLikeSecret, recallEntries, saveEntries, saveEntriesFor, tokenize } from "../src/memory.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "memory-test-"))
@@ -194,9 +194,9 @@ describe("record + recall", () => {
     const root = tempRoot()
     const { call } = await loadPlugin(root)
     const a = await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB-nya kepakai untuk metadata plugin.", tags: ["Database"] })
-    assert.deepEqual(a, { ok: true, key: "db-choice", replaced: false, total: 1 })
+    assert.deepEqual(a, { ok: true, key: "db-choice", scope: "project", replaced: false, total: 1 })
     const b = await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB-nya kepakai untuk metadata plugin versi dua." })
-    assert.deepEqual(b, { ok: true, key: "db-choice", replaced: true, total: 1 })
+    assert.deepEqual(b, { ok: true, key: "db-choice", scope: "project", replaced: true, total: 1 })
     const raw = fs.readFileSync(path.join(root, ".agent-memory/memories.jsonl"), "utf8")
     assert.ok(raw.includes("versi dua"))
     assert.equal(loadEntries(root).length, 1)
@@ -298,5 +298,65 @@ describe("prune", () => {
     const remaining = loadEntries(root).map((e) => e.key)
     assert.ok(remaining.includes("baru"))
     assert.ok(!remaining.includes("lama"))
+  })
+})
+
+describe("scope global", () => {
+  async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
+    const home = tempRoot()
+    const prevHome = process.env.HOME
+    const prevXdg = process.env.XDG_CONFIG_HOME
+    process.env.HOME = home
+    delete process.env.XDG_CONFIG_HOME
+    try {
+      return await fn(home)
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevHome
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = prevXdg
+    }
+  }
+
+  test("record global terpisah dari project; recall all menggabungkan dengan project menang kunci sama", async () => {
+    await withTempHome(async () => {
+      const root = tempRoot()
+      const { call } = await loadPlugin(root)
+      const g = await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB untuk metadata plugin global.", scope: "global" })
+      assert.deepEqual(g, { ok: true, key: "db-choice", scope: "global", replaced: false, total: 1 })
+      assert.equal(loadEntries(root).length, 0)
+      assert.equal(loadEntriesFor(root, "global").length, 1)
+
+      const p = await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB untuk metadata plugin proyek ini." })
+      assert.equal(p.scope, "project")
+
+      const all = await call("memory_recall", { query: "database postgres metadata" })
+      assert.equal(all.results[0].key, "db-choice")
+      assert.equal(all.results[0].scope, "project")
+      assert.match(all.results[0].content, /proyek ini/)
+
+      const globalOnly = await call("memory_recall", { query: "database postgres metadata", scope: "global" })
+      assert.equal(globalOnly.results[0].scope, "global")
+      assert.match(globalOnly.results[0].content, /global/)
+    })
+  })
+
+  test("prune scope global hanya membersihkan bank global", async () => {
+    await withTempHome(async () => {
+      const root = tempRoot()
+      const old = "2020-01-01T00:00:00.000Z"
+      saveEntriesFor(root, "global", [
+        { key: "lama-global", content: "pengetahuan global usang untuk prune", tags: [], createdAt: old, updatedAt: old, uses: 0 },
+      ])
+      saveEntries(root, [
+        { key: "lama-proyek", content: "pengetahuan proyek usang untuk prune", tags: [], createdAt: old, updatedAt: old, uses: 0 },
+      ])
+      const { call } = await loadPlugin(root)
+      const done = await call("memory_prune", { maxAgeDays: 90, confirm: true, scope: "global" })
+      assert.equal(done.ok, true)
+      assert.equal(done.removed, 1)
+      assert.equal(loadEntriesFor(root, "global").length, 0)
+      assert.equal(loadEntries(root).length, 1)
+    })
   })
 })

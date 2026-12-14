@@ -65,6 +65,13 @@ Keputusan file teks di atas SQLite untuk skala personal/small-team
 dipertimbangkan jujur di [panduan](panduan-penggunaan.md) tidak
 dibahas di sini; rasionya:
 
+Scope adalah dimensi penyimpanan kedua di atas format yang sama:
+`project` (bank `.agent-memory/` repo ini) dan `global` (bank
+`$XDG_CONFIG_HOME/opencode/memory/`, fallback `~/.config/opencode/memory/`).
+Recall menggabungkan keduanya dengan prioritas project pada kunci
+yang sama, dan pemakaian (uses) dari recall gabungan ditulis balik
+ke bank asal masing-masing entri. Handoff tetap per-proyek.
+
 - Skala entri personal (ratusan–ribuan) tidak butuh mesin query;
   skor kata di memori proses cukup dan deterministik.
 - File bisa dibaca/di-diff/di-backup manusia apa adanya; menulis
