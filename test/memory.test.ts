@@ -79,7 +79,7 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
 }
 
 describe("wiring + auto on/off", () => {
-  test("delapan tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
+  test("sembilan tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     assert.equal(resolveOptions({}).budgetTokens, 120000)
@@ -89,6 +89,7 @@ describe("wiring + auto on/off", () => {
       [
         "memory_budget",
         "memory_context",
+        "memory_db_inspect",
         "memory_handoff",
         "memory_maintenance",
         "memory_prune",
@@ -537,5 +538,33 @@ describe("storage report + maintenance db (fixture sqlite)", () => {
     assert.equal(after.counts.compaction_failed, 0)
     assert.equal(after.counts.orphan_messages, 0)
     assert.equal(after.counts.orphan_parts, 0)
+  })
+
+  test("db_inspect: schema+sample tabel, query ter-cap, tulis dan multi-statement ditolak", async () => {
+    const dbPath = fixtureDb()
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const table = await call("memory_db_inspect", { dbPath, table: "session_message", limit: 2 })
+    assert.equal(table.ok, true, JSON.stringify(table))
+    assert.equal(table.row_count, 6)
+    assert.equal(table.rows.length, 2)
+    assert.equal(table.truncated, true)
+    assert.ok(table.columns.some((c: any) => c.name === "session_id"))
+
+    const q = await call("memory_db_inspect", { dbPath, query: "SELECT type, count(*) AS n FROM session_message GROUP BY type" })
+    assert.equal(q.ok, true, JSON.stringify(q))
+    assert.ok(q.rows.length >= 2)
+
+    const explained = await call("memory_db_inspect", { dbPath, query: "SELECT * FROM session_message", explain: true })
+    assert.equal(explained.ok, true)
+    assert.equal(explained.explain, true)
+
+    const write = await call("memory_db_inspect", { dbPath, query: "DELETE FROM session_message" })
+    assert.equal(write.ok, false)
+    const multi = await call("memory_db_inspect", { dbPath, query: "SELECT 1; SELECT 2" })
+    assert.equal(multi.ok, false)
+    // Tidak ada yang terhapus oleh percobaan tulis di atas.
+    const recount = await call("memory_db_inspect", { dbPath, table: "session_message" })
+    assert.equal(recount.row_count, 6)
   })
 })

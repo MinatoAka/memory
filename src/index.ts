@@ -289,16 +289,17 @@ con.close()
   }
 
   const runStorageScript = (
-    mode: "report" | "maintain",
+    mode: "report" | "maintain" | "inspect",
     dbPath: string,
     opts: Record<string, unknown>,
+    script: string = STORAGE_PY,
   ): Promise<{ ok: boolean; [k: string]: unknown }> =>
     new Promise((resolve) => {
       if (!fs.existsSync(dbPath)) {
         resolve({ ok: false, error: `file db tidak ditemukan: ${dbPath}` })
         return
       }
-      const child = spawn("python3", ["-c", STORAGE_PY, mode, dbPath, JSON.stringify(opts)], {
+      const child = spawn("python3", ["-c", script, mode, dbPath, JSON.stringify(opts)], {
         stdio: ["ignore", "pipe", "pipe"],
       })
       let stdout = ""
@@ -377,6 +378,79 @@ con.close()
       vacuumThresholdBytes: Math.round(vacuumMB * 1024 * 1024),
     })
     return jsonResult({ ...r, db_path: dbPath, dry_run: input?.confirm !== true })
+  }
+
+  const DB_INSPECT_PY = `
+import sqlite3, json, sys, re
+db = sys.argv[2]
+opts = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+limit = int(opts.get("limit", 20))
+limit = max(1, min(100, limit))
+def clean(v):
+    if isinstance(v, bytes):
+        return {"$bytes": len(v), "hex_prefix": v[:32].hex()}
+    if isinstance(v, str) and len(v) > 500:
+        return v[:500] + "...[terpotong]"
+    return v
+con = sqlite3.connect("file:" + db + "?mode=ro", uri=True, timeout=15)
+con.row_factory = sqlite3.Row
+try:
+    table = opts.get("table")
+    query = opts.get("query")
+    explain = bool(opts.get("explain"))
+    if table:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+            print(json.dumps({"ok": False, "error": "nama tabel tidak valid"})); raise SystemExit(0)
+        quoted = '"' + table.replace('"', '""') + '"'
+        schema_row = con.execute("SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name=?", (table,)).fetchone()
+        if not schema_row:
+            print(json.dumps({"ok": False, "error": "tabel tidak ditemukan: " + table})); raise SystemExit(0)
+        cols = [dict(r) for r in con.execute("PRAGMA table_info(" + quoted + ")")]
+        total = con.execute("SELECT count(*) FROM " + quoted).fetchone()[0]
+        cur = con.execute("SELECT * FROM " + quoted + " LIMIT ?", (limit,))
+        rows = [{k: clean(r[k]) for k in r.keys()} for r in cur.fetchall()]
+        print(json.dumps({"ok": True, "table": table, "schema_sql": schema_row[0], "columns": cols, "row_count": total, "rows": rows, "truncated": total > len(rows)}))
+    elif query:
+        q = str(query).strip()
+        if q.endswith(";"):
+            q = q[:-1].strip()
+        if ";" in q:
+            print(json.dumps({"ok": False, "error": "query majemuk (multi-statement) ditolak"})); raise SystemExit(0)
+        first = q.split(None, 1)[0].upper() if q else ""
+        if first not in ("SELECT", "WITH", "EXPLAIN"):
+            print(json.dumps({"ok": False, "error": "hanya SELECT/WITH/EXPLAIN yang boleh (read-only)"})); raise SystemExit(0)
+        sql = q
+        if explain and not sql.upper().startswith("EXPLAIN"):
+            sql = "EXPLAIN QUERY PLAN " + sql
+        cur = con.execute(sql)
+        fetched = cur.fetchmany(limit + 1)
+        truncated = len(fetched) > limit
+        rows = [{k: clean(r[k]) for k in r.keys()} for r in fetched[:limit]]
+        print(json.dumps({"ok": True, "columns": [d[0] for d in cur.description] if cur.description else [], "rows": rows, "truncated": truncated, "explain": explain}))
+    else:
+        print(json.dumps({"ok": False, "error": "beri table atau query"}))
+except SystemExit:
+    raise
+except Exception as e:
+    print(json.dumps({"ok": False, "error": str(e)}))
+finally:
+    con.close()
+`
+
+  const dbInspectTool = async (input: any) => {
+    const dbPath = resolveDbPath(input)
+    const r = await runStorageScript(
+      "inspect",
+      dbPath,
+      {
+        table: typeof input?.table === "string" ? input.table.trim() : undefined,
+        query: typeof input?.query === "string" ? input.query : undefined,
+        explain: input?.explain === true,
+        limit: clampNum(input?.limit, 20, 1, 100),
+      },
+      DB_INSPECT_PY,
+    )
+    return jsonResult({ ...r, db_path: dbPath })
   }
 
   const record = async (input: any) => {
@@ -635,7 +709,7 @@ con.close()
     return jsonResult({ ok: true, total: remainingTotal, candidates, removed })
   }
 
-  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool }
+  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool, dbInspect: dbInspectTool }
 }
 
 export default Plugin.define({
@@ -1063,6 +1137,41 @@ export default Plugin.define({
         },
         options: { namespace: "memory", codemode: true },
         execute: tools.maintenance,
+      })
+      editor.add({
+        name: "db_inspect",
+        description:
+          "Read-only SQLite inspection (URI mode=ro, never writes): inspect a table's schema, row count, and a capped row sample, or run a capped SELECT/WITH query (EXPLAIN optionally). Multi-statement and write queries are rejected; rows and cell values are truncated.",
+        input: {
+          type: "object",
+          properties: {
+            dbPath: { type: "string", description: "Database path (default: ~/.local/share/opencode/opencode.db)" },
+            table: { type: "string", description: "Table to inspect: schema + row count + capped sample" },
+            query: { type: "string", description: "Single read-only SELECT/WITH/EXPLAIN query (semicolon-separated multi-statements rejected)" },
+            explain: { type: "boolean", description: "Prefix the query with EXPLAIN QUERY PLAN" },
+            limit: { type: "integer", minimum: 1, maximum: 100, description: "Max rows returned (default 20)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            db_path: { type: "string" },
+            table: { type: "string" },
+            schema_sql: { type: "string" },
+            columns: { type: "array", items: { type: "object", additionalProperties: true } },
+            row_count: { type: "number" },
+            rows: { type: "array", items: { type: "object", additionalProperties: true } },
+            truncated: { type: "boolean" },
+            explain: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.dbInspect,
       })
     })
   },

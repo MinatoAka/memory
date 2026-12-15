@@ -163,6 +163,18 @@ tidak bisa mengubah penyimpanan server dari API resmi); tool ini
 adalah jalur aman yang terenkapsulasi untuk melakukannya
 on-demand dengan backup + konfirmasi.
 
+### `memory_db_inspect` `{dbPath?, table? | query?, explain?, limit?}` → `{ok, schema_sql?, columns, row_count?, rows, truncated}`
+
+Inspeksi SQLite **read-only** (koneksi URI `mode=ro`, tidak pernah
+menulis): dengan `table`, balasannya berisi SQL skema, info kolom,
+row count, dan sampel baris ter-cap; dengan `query`, satu query
+`SELECT`/`WITH`/`EXPLAIN` saja yang boleh jalan (multi-statement
+dan kata tulis ditolak), boleh dibungkus `EXPLAIN QUERY PLAN` lewat
+`explain: true`. Hasil dibatasi baris (`limit`, maks 100) dan tiap
+sel teks dipotong 500 karakter (blob besar diringkas jadi ukuran +
+prefix hex). Ini jalur aman untuk mengecek cache/prune/tabel
+aplikasi tanpa `sqlite3` shell dan tanpa output membanjir.
+
 ## Workflow yang disarankan
 
 1. **Selama sesi**: setiap keputusan penting selesai, catat atomik
