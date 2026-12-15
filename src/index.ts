@@ -30,6 +30,8 @@ export interface MemoryOptions {
   autoRecall: boolean
   /** Pangkas ringkasan compaction panjang di context hook (detail awet hidup di memory). */
   pruneSummary: boolean
+  /** Persen budgetTokens tempat peringatan ukuran sesi disuntikkan sekali per sesi (0 = mati). */
+  sizeWarnPct: number
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): MemoryOptions {
@@ -45,6 +47,10 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Memory
     autoCompact: o.autoCompact === true,
     autoRecall: o.autoRecall !== false,
     pruneSummary: o.pruneSummary !== false,
+    sizeWarnPct:
+      typeof o.sizeWarnPct === "number" && Number.isFinite(o.sizeWarnPct) && o.sizeWarnPct >= 0 && o.sizeWarnPct <= 100
+        ? Math.round(o.sizeWarnPct)
+        : 75,
   }
 }
 
@@ -121,6 +127,7 @@ interface State {
   budgetBySession: Map<string, BudgetEstimate>
   compactRequestedAt: Map<string, number>
   recalledSessions: Set<string>
+  sizeWarnedSessions: Set<string>
   storage?: {
     get?: (key: string) => Promise<unknown>
     set?: (key: string, value: unknown) => Promise<unknown>
@@ -437,6 +444,81 @@ finally:
     con.close()
 `
 
+  // Cache katalog signature tool: dihindari discover ulang tiap tugas.
+  // Sumbernya parsing registrasi editor.add di repo plugin se-ecosystem;
+  // kunci cache = gabungan mtime+ukuran file index.ts tiap plugin.
+  let catalogCache: { key: string; catalog: string; plugins: { plugin: string; dir: string; tools: number }[] } | null = null
+
+  const catalogTool = async (input: any) => {
+    const defaultDirs = ["/root/builder", "/root/deployer", "/root/reviewer", "/root/memory", "/root/otf", "/root/ollama-nothink", "/root/writer"]
+    let dirs: string[]
+    if (Array.isArray(input?.catalogDirs) && input.catalogDirs.length) {
+      dirs = input.catalogDirs
+        .filter((x: unknown): x is string => typeof x === "string" && !!x.trim())
+        .map((x: string) => (path.isAbsolute(x) ? x : path.resolve(root, x)))
+      if (!dirs.length) return jsonResult({ ok: false, catalog: "", plugins: [], error: "catalogDirs tidak berisi path valid" })
+    } else {
+      dirs = defaultDirs.filter((d) => fs.existsSync(path.join(d, "src/index.ts")))
+    }
+    const pluginFilter = typeof input?.plugins === "string" && input.plugins.trim() ? input.plugins.trim().split(",").map((s: string) => s.trim()) : null
+    if (pluginFilter) dirs = dirs.filter((d) => pluginFilter.includes(path.basename(d)))
+    if (!dirs.length) return jsonResult({ ok: false, catalog: "", plugins: [], error: "tidak ada direktori plugin ditemukan (beri catalogDirs)" })
+
+    const cacheKey = dirs
+      .map((d) => {
+        try {
+          const st = fs.statSync(path.join(d, "src/index.ts"))
+          return `${d}:${st.mtimeMs}:${st.size}`
+        } catch {
+          return `${d}:missing`
+        }
+      })
+      .join("|")
+    if (catalogCache && catalogCache.key === cacheKey) {
+      return jsonResult({ ok: true, cached: true, catalog: catalogCache.catalog, plugins: catalogCache.plugins })
+    }
+
+    const plugins: { plugin: string; dir: string; tools: number }[] = []
+    const allLines: string[] = []
+    for (const dir of dirs) {
+      const pluginName = path.basename(dir)
+      let text: string
+      try {
+        text = fs.readFileSync(path.join(dir, "src/index.ts"), "utf8")
+      } catch {
+        continue
+      }
+      const lines: string[] = []
+      for (const chunk of text.split("editor.add({").slice(1)) {
+        const nameM = chunk.match(/name:\s*"([^"]+)"/)
+        if (!nameM) continue
+        const descM = chunk.match(/description:\s*\n?\s*"((?:[^"\\]|\\.)*)"/s)
+        const desc = descM ? descM[1].replace(/\\"/g, '"').replace(/\s+/g, " ").trim().split(". ")[0].slice(0, 120) : ""
+        const propsIdx = chunk.indexOf("properties:")
+        let keys: string[] = []
+        let required: string[] = []
+        if (propsIdx >= 0) {
+          const segEndRel = chunk.slice(propsIdx).indexOf("additionalProperties")
+          const seg = chunk.slice(propsIdx, segEndRel > 0 ? propsIdx + segEndRel : propsIdx + 3000)
+          keys = [...seg.matchAll(/^\s*(\w+):\s*\{/gm)].map((m) => m[1]).filter((k) => k !== "type" && k !== "properties")
+          const reqM = seg.match(/required:\s*\[([^\]]*)\]/)
+          if (reqM) required = [...reqM[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])
+        }
+        const sig = `{${keys.join(", ")}${required.length ? `} required:[${required.join(",")}]` : "}"}`
+        lines.push(`${pluginName}.${nameM[1]} ${sig} — ${desc}`)
+        if (lines.length >= 60) break
+      }
+      if (lines.length) {
+        plugins.push({ plugin: pluginName, dir, tools: lines.length })
+        allLines.push(`## ${pluginName}`, ...lines)
+      }
+    }
+    let catalog = allLines.join("\n")
+    if (catalog.length > 12000) catalog = catalog.slice(0, 12000) + "\n…[katalog terpotong di 12000 karakter; pakai filter plugins untuk satu plugin]"
+    catalogCache = { key: cacheKey, catalog, plugins }
+    return jsonResult({ ok: true, cached: false, catalog, plugins })
+  }
+
   const dbInspectTool = async (input: any) => {
     const dbPath = resolveDbPath(input)
     const r = await runStorageScript(
@@ -709,7 +791,7 @@ finally:
     return jsonResult({ ok: true, total: remainingTotal, candidates, removed })
   }
 
-  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool, dbInspect: dbInspectTool }
+  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool, dbInspect: dbInspectTool, catalog: catalogTool }
 }
 
 export default Plugin.define({
@@ -725,6 +807,7 @@ export default Plugin.define({
       budgetBySession: new Map(),
       compactRequestedAt: new Map(),
       recalledSessions: new Set(),
+      sizeWarnedSessions: new Set(),
       storage: (ctx as any).storage,
     }
 
@@ -831,6 +914,25 @@ export default Plugin.define({
               at: new Date().toISOString(),
             })
             capSessionMap(state.budgetBySession)
+            // Peringatan dini ukuran sesi: sekali per sesi saat estimasi
+            // melewati ambang sizeWarnPct dari budget — sebelum compaction
+            // gagal, bukan sesudahnya. Direset oleh hook compaction.
+            if (
+              options.sizeWarnPct > 0 &&
+              sessionID &&
+              tokens >= (options.budgetTokens * options.sizeWarnPct) / 100 &&
+              !state.sizeWarnedSessions.has(sessionID)
+            ) {
+              state.sizeWarnedSessions.add(sessionID)
+              capSessionMap(state.sizeWarnedSessions)
+              if (Array.isArray(event.system)) {
+                const pct = Math.round((tokens / Math.max(1, options.budgetTokens)) * 100)
+                event.system.push({
+                  type: "text",
+                  text: `[memory] Peringatan ukuran sesi: konteks terestimasi ${tokens} token (${pct}% dari budget ${options.budgetTokens}). Segera tulis memory_handoff, lalu pertimbangkan compaction manual atau sesi baru sebelum histori menumpuk.`,
+                })
+              }
+            }
             if (options.autoCompact && tokens > options.budgetTokens) {
               const last = state.compactRequestedAt.get(sessionID) ?? 0
               if (Date.now() - last > 60000) {
@@ -853,6 +955,7 @@ export default Plugin.define({
       if (typeof ctx.session?.hook === "function") {
         await ctx.session.hook("compaction", async (event: any) => {
           state.recalledSessions.delete(String(event.sessionID ?? ""))
+          state.sizeWarnedSessions.delete(String(event.sessionID ?? ""))
         })
       }
     } catch {}
@@ -1172,6 +1275,33 @@ export default Plugin.define({
         },
         options: { namespace: "memory", codemode: true },
         execute: tools.dbInspect,
+      })
+      editor.add({
+        name: "catalog",
+        description:
+          "Compact cheat-sheet of tool signatures across the local plugin ecosystem (builder/deployer/reviewer/memory/otf/ollama-nothink/writer), parsed from their registrations and cached in-process until a plugin file changes — call once per session instead of rediscovering signatures with search() every task.",
+        input: {
+          type: "object",
+          properties: {
+            plugins: { type: "string", description: "Comma-separated plugin folder names to include (default: all found)" },
+            catalogDirs: { type: "array", items: { type: "string" }, description: "Plugin directories to scan (default: the standard ecosystem folders that exist)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            cached: { type: "boolean" },
+            catalog: { type: "string" },
+            plugins: { type: "array", items: { type: "object", additionalProperties: true } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.catalog,
       })
     })
   },

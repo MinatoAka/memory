@@ -38,6 +38,7 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 | `memory_storage` | Laporan ukuran DB sesi OpenCode: file/WAL/freelist, sesi tergemuk, compaction per status, orphan — read-only satu panggilan. |
 | `memory_maintenance` | Pemeliharaan DB terkonfirmasi: backup otomatis, prune compaction lama/gagal + orphan, checkpoint + vacuum bila freelist besar, verifikasi integritas. |
 | `memory_db_inspect` | Inspeksi SQLite read-only: skema + rowcount + sampel/query ter-cap dengan EXPLAIN opsional — tidak pernah menulis. |
+| `memory_catalog` | Cheat-sheet signature tool se-ecosystem dari registrasi plugin lokal, ter-cache sampai file berubah — sekali panggil per sesi. |
 
 ## Struktur
 
@@ -48,7 +49,7 @@ memory/
 ├── src/
 │   ├── index.ts               Registrasi plugin, 6 tool, hook auto on/off + budget, slash command
 │   └── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
-├── test/memory.test.ts        22 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/maintenance/db-inspect fixture)
+├── test/memory.test.ts        24 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

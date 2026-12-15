@@ -163,6 +163,18 @@ tidak bisa mengubah penyimpanan server dari API resmi); tool ini
 adalah jalur aman yang terenkapsulasi untuk melakukannya
 on-demand dengan backup + konfirmasi.
 
+### `memory_catalog` `{plugins?, catalogDirs?}` → `{ok, cached, catalog, plugins}`
+
+Cheat-sheet signature tool se-ecosystem dalam satu panggilan:
+nama tool, daftar parameter (plus yang required), dan kalimat
+pertama deskripsinya — diparse dari registrasi `editor.add` di
+repo plugin lokal (builder/deployer/reviewer/memory/otf/
+ollama-nothink/writer) dan **ter-cache di proses** sampai salah
+satu file `src/index.ts` berubah (kunci cache = mtime+ukuran).
+Panggil sekali per sesi alih-alih menemukan ulang signature lewat
+discovery berulang tiap tugas. `plugins` memfilter nama folder
+plugin (koma-separated); `catalogDirs` menimpa daftar direktori.
+
 ### `memory_db_inspect` `{dbPath?, table? | query?, explain?, limit?}` → `{ok, schema_sql?, columns, row_count?, rows, truncated}`
 
 Inspeksi SQLite **read-only** (koneksi URI `mode=ro`, tidak pernah
@@ -210,6 +222,7 @@ sampai mode memori aktif (lihat Mode on/off di atas).
 | `autoCompact` | `false` | `true` = hook meminta compaction sesi saat estimasi melewati `budgetTokens` (maks. sekali semenit per sesi) — default mati karena compaction adalah aksi sesi yang besar |
 | `autoRecall` | `true` | `false` = tidak ada suntikan handoff/memori otomatis di awal sesi (tool-nya tetap bisa dipanggil manual) |
 | `pruneSummary` | `true` | `false` = ringkasan compaction diteruskan apa adanya; default `true` memangkasnya di context hook (detail awet ada di memory) |
+| `sizeWarnPct` | `75` | Persen `budgetTokens` tempat peringatan ukuran sesi disuntikkan sekali per sesi (anjuran handoff + sesi baru/compaction manual sebelum histori menumpuk); `0` = mati. Direset tiap compaction. |
 
 Atau pakai installer (folder plugins global terdeteksi otomatis):
 

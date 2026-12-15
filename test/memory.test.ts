@@ -79,7 +79,7 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
 }
 
 describe("wiring + auto on/off", () => {
-  test("sembilan tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
+  test("sepuluh tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     assert.equal(resolveOptions({}).budgetTokens, 120000)
@@ -88,6 +88,7 @@ describe("wiring + auto on/off", () => {
       [...defs.keys()].sort(),
       [
         "memory_budget",
+        "memory_catalog",
         "memory_context",
         "memory_db_inspect",
         "memory_handoff",
@@ -252,6 +253,65 @@ describe("wiring + auto on/off", () => {
     const firstText = ev.messages[0].content[0].text as string
     assert.ok(firstText.length < 2000, `len=${firstText.length}`)
     assert.match(firstText, /dipangkas otomatis/)
+  })
+
+  test("memory_catalog: signature ringkas dari registrasi plugin fixture, panggilan kedua cached", async () => {
+    const root = tempRoot()
+    const mkPlugin = (dirName: string, toolName: string, desc: string) => {
+      const dir = path.join(root, dirName)
+      fs.mkdirSync(path.join(dir, "src"), { recursive: true })
+      fs.writeFileSync(
+        path.join(dir, "src/index.ts"),
+        [
+          "export const x = {",
+          "  editor.add({",
+          `    name: "${toolName}",`,
+          `    description: "${desc}",`,
+          "    input: {",
+          "      type: \"object\",",
+          "      properties: {",
+          "        alpha: { type: \"string\" },",
+          "        beta: { type: \"number\" },",
+          "      },",
+          "      required: [\"alpha\"],",
+          "      additionalProperties: false,",
+          "    },",
+          "  })",
+          "}",
+          "",
+        ].join("\n"),
+      )
+      return dir
+    }
+    const d1 = mkPlugin("builder", "tui_capture", "Capture a TUI screen. More detail here.")
+    const d2 = mkPlugin("deployer", "release", "One-shot release. More detail.")
+    const { call } = await loadPlugin(root)
+    const first = await call("memory_catalog", { catalogDirs: [d1, d2] })
+    assert.equal(first.ok, true, JSON.stringify(first))
+    assert.equal(first.cached, false)
+    assert.match(first.catalog, /builder\.tui_capture \{alpha, beta\} required:\[alpha\] — Capture a TUI screen/)
+    assert.match(first.catalog, /deployer\.release/)
+    const second = await call("memory_catalog", { catalogDirs: [d1, d2] })
+    assert.equal(second.cached, true)
+    assert.equal(second.catalog, first.catalog)
+  })
+
+  test("peringatan ukuran sesi: sekali per sesi saat melewati 75% budget", async () => {
+    const root = tempRoot()
+    const { hooks } = await loadPlugin(root, { budgetTokens: 200 })
+    const bigText = "kata ".repeat(400)
+    const mk = () => ({
+      sessionID: "sWarn",
+      system: [] as any[],
+      tools: {},
+      messages: [{ role: "user", content: [{ type: "text", text: bigText }] }],
+    })
+    const first: any = mk()
+    await hooks.context(first)
+    assert.ok(first.system.some((s: any) => String(s.text ?? "").includes("Peringatan ukuran sesi")), JSON.stringify(first.system))
+    const second: any = mk()
+    await hooks.context(second)
+    assert.ok(!second.system.some((s: any) => String(s.text ?? "").includes("Peringatan ukuran sesi")))
   })
 
   test("autoRecall:false menonaktifkan suntikan awal sesi", async () => {
