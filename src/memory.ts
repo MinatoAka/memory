@@ -166,31 +166,80 @@ export function tokenize(text: string): string[] {
 }
 
 export function scoreEntry(entry: MemoryEntry, queryTokens: string[]): number {
-  if (!queryTokens.length) return 0
+  return scoreEntryDetailed(entry, queryTokens).score
+}
+
+export function scoreEntryDetailed(
+  entry: MemoryEntry,
+  queryTokens: string[],
+): { score: number; matchedTokens: number; strongHit: boolean; matchedTokenList: string[] } {
+  if (!queryTokens.length) return { score: 0, matchedTokens: 0, strongHit: false, matchedTokenList: [] }
   const keyLower = entry.key.toLowerCase()
   const tagsLower = entry.tags.map((t) => t.toLowerCase())
   const contentLower = entry.content.toLowerCase()
   let score = 0
+  let matchedTokens = 0
+  let strongHit = false
+  const matchedTokenList: string[] = []
   for (const tok of queryTokens) {
-    if (keyLower === tok || keyLower.includes(tok)) score += 5
-    if (tagsLower.some((t) => t === tok || t.includes(tok))) score += 3
+    let hit = false
+    if (keyLower === tok || keyLower.includes(tok)) {
+      score += 5
+      hit = true
+      strongHit = true
+    }
+    if (tagsLower.some((t) => t === tok || t.includes(tok))) {
+      score += 3
+      hit = true
+      strongHit = true
+    }
     const hits = contentLower.split(tok).length - 1
-    if (hits > 0) score += Math.min(hits, 5)
+    if (hits > 0) {
+      score += Math.min(hits, 5)
+      hit = true
+    }
+    if (hit) {
+      matchedTokens++
+      matchedTokenList.push(tok)
+    }
   }
-  return score
+  return { score, matchedTokens, strongHit, matchedTokenList }
 }
 
 export interface ScoredEntry {
   entry: MemoryEntry
   score: number
+  /** Jumlah token query berbeda yang cocok (key/tag/content) — untuk ambang relevansi auto-recall. */
+  matchedTokens: number
+  /** Ada token query yang cocok di key atau tag (sinyal relevansi kuat, bukan sekadar kata di konten). */
+  strongHit: boolean
+  /** Daftar token query yang cocok untuk entri ini (untuk filter frekuensi/IDF di auto-recall). */
+  matchedTokenList: string[]
 }
 
-export function recallEntries(entries: MemoryEntry[], query: string, limit: number): ScoredEntry[] {
+export interface RecallThresholds {
+  /** Skor minimum (default: >0 seperti sebelumnya). */
+  minScore?: number
+  /** Jumlah token query berbeda yang wajib cocok (default: 1). */
+  minMatched?: number
+}
+
+export function recallEntries(
+  entries: MemoryEntry[],
+  query: string,
+  limit: number,
+  thresholds?: RecallThresholds,
+): ScoredEntry[] {
   const toks = tokenize(query)
   if (!toks.length) return []
+  const minScore = thresholds?.minScore ?? 0
+  const minMatched = thresholds?.minMatched ?? 1
   return entries
-    .map((entry) => ({ entry, score: scoreEntry(entry, toks) }))
-    .filter((s) => s.score > 0)
+    .map((entry) => {
+      const { score, matchedTokens, strongHit, matchedTokenList } = scoreEntryDetailed(entry, toks)
+      return { entry, score, matchedTokens, strongHit, matchedTokenList }
+    })
+    .filter((s) => s.score > minScore && s.matchedTokens >= minMatched)
     .sort((a, b) => b.score - a.score || a.entry.key.localeCompare(b.entry.key))
     .slice(0, Math.max(1, limit))
 }

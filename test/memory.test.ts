@@ -391,6 +391,40 @@ describe("record + recall", () => {
     assert.equal(looksLikeSecret("-----BEGIN PRIVATE KEY-----"), "private_key")
     assert.equal(looksLikeSecret("postgres dipilih karena jsonb"), undefined)
   })
+
+  test("matchedTokens + ambang recallEntries: default longgar, ambang ketat menyaring noise", () => {
+    const entries = [
+      { key: "deploy-staging", content: "deploy lewat scp ke staging server", tags: [], createdAt: "", updatedAt: "", uses: 0 },
+      { key: "warna", content: "deploy banner warna biru", tags: [], createdAt: "", updatedAt: "", uses: 0 },
+      { key: "lainnya", content: "plugin lain membahas efisiensi token konteks", tags: [], createdAt: "", updatedAt: "", uses: 0 },
+    ] as any
+    // Default: kecocokan satu token saja sudah masuk (perilaku lama, untuk recall eksplisit).
+    const loose = recallEntries(entries, "deploy staging server", 5)
+    assert.ok(loose.some((s: any) => s.entry.key === "warna"))
+    const hit = loose.find((s: any) => s.entry.key === "deploy-staging")
+    assert.equal(hit?.matchedTokens, 3)
+    assert.equal(hit?.strongHit, true)
+    // Ambang ketat (auto-recall): entri satu token generik tersaring, yang relevan kuat tetap ada.
+    const strict = recallEntries(entries, "deploy staging server", 5, { minScore: 4, minMatched: 2 })
+    assert.ok(strict.some((s: any) => s.entry.key === "deploy-staging"))
+    assert.ok(!strict.some((s: any) => s.entry.key === "warna"))
+  })
+
+  test("auto-recall: query generik tidak menyuntik entri lemah, query spesifik tetap menemukannya", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "deploy-staging", content: "Deploy ke staging memakai scp dan systemctl restart opencode.", tags: ["deploy"] })
+    await call("memory_record", { key: "warna-logo", content: "Warna logo plugin biru tua keabu-abuan.", tags: [] })
+    // Bank didominasi kata generik "plugin" — kecocokan hanya lewat kata itu adalah noise.
+    for (let i = 0; i < 5; i++) {
+      await call("memory_record", { key: `plugin-catatan-${i}`, content: `Catatan plugin nomor ${i} soal hal umum plugin.`, tags: [] })
+    }
+    const { buildAutoRecallText } = await import("../src/index.ts")
+    const generic = buildAutoRecallText(root, "apa kabar plugin lain hari ini")
+    assert.doesNotMatch(generic, /warna-logo/)
+    const specific = buildAutoRecallText(root, "deploy staging opencode restart")
+    assert.match(specific, /deploy-staging/)
+  })
 })
 
 describe("handoff + context pack", () => {

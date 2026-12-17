@@ -69,10 +69,28 @@ export function buildAutoRecallText(root: string, query: string): string {
   for (const e of loadEntriesFor(root, "global")) byKey.set(e.key, e)
   for (const e of loadEntriesFor(root, "project")) byKey.set(e.key, e)
   const entries = [...byKey.values()]
-  const recalled = query ? recallEntries(entries, query, 5) : []
-  if (recalled.length) {
+  // Auto-recall proaktif: buang hanya noise yang terbukti generik, jangan korbankan
+  // entri yang sungguh relevan. Entri lolos bila salah satu:
+  //  - ada kecocokan di key/tag (sinyal topik yang disengaja), atau
+  //  - minimal 2 token query berbeda yang cocok, atau
+  //  - satu token yang cocok DAN token itu langka di bank (frekuensi kemunculan
+  //    rendah = kata topik, mis. "database"; bukan kata generik seperti "plugin"
+  //    yang muncul di sebagian besar entri).
+  // Recall eksplisit via tool tetap longgar seperti sebelumnya.
+  const docFreq = (tok: string): number =>
+    entries.reduce((n, e) => n + (e.content.toLowerCase().includes(tok) || e.key.toLowerCase().includes(tok) ? 1 : 0), 0)
+  const autoRecalled = query
+    ? recallEntries(entries, query, 5).filter((s) => {
+        if (s.strongHit || s.matchedTokens >= 2) return true
+        const tok = s.matchedTokenList[0]
+        if (!tok) return true
+        const df = docFreq(tok)
+        return df <= 2 || df / Math.max(1, entries.length) <= 0.34
+      })
+    : []
+  if (autoRecalled.length) {
     parts.push(
-      ["Ingatan relevan:", ...recalled.map((s) => `- [${s.entry.key}] ${truncate(s.entry.content, 300)}`)].join("\n"),
+      ["Ingatan relevan:", ...autoRecalled.map((s) => `- [${s.entry.key}] ${truncate(s.entry.content, 300)}`)].join("\n"),
     )
   }
   // Konten bank tidak boleh bisa menutup bingkai <memory> kita sendiri.
