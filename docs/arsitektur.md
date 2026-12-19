@@ -4,11 +4,12 @@
 
 ```
 src/
-  index.ts    Registrasi plugin, 6 tool memory_*, hook context
+  index.ts    Registrasi plugin, 10 tool memory_*, hook context
               (auto on/off + pengukuran budget), slash command
               /memory-on & /memory-off
   memory.ts   Store file .agent-memory/ (JSONL + handoff JSON),
               deteksi secret, skor recall kata, estimasi token
+  context-text.ts Helper teks pesan hook (salinan kanonis antar-plugin)
 test/
   memory.test.ts  Pure logic + wiring + hook auto on/off + bank asli
 ```
@@ -31,6 +32,10 @@ tiga hal pada setiap agent-loop request:
 1. **Mengukur konteks**: seluruh `event.messages` diserialisasi,
    diestimasi tokennya (heuristik karakter), dan disimpan per
    `sessionID` di memori plugin — dibaca `memory_budget`.
+   Serialisasi penuh hanya pada cache miss: hasil di-cache per sesi
+   berdasarkan sidik jari struktural isi konteks (`budgetSignature`)
+   dan diinvalidasi saat compaction, supaya request berikutnya
+   tidak mengulang `JSON.stringify` seluruh konteks + skema tool.
 2. **Opsional auto-compact**: bila `autoCompact: true` dan estimasi
    melewati `budgetTokens`, hook meminta `ctx.session.compact`
    (maksimal sekali per 60 detik per sesi). Default mati.
