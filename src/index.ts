@@ -1,4 +1,7 @@
 import { Plugin } from "@opencode/plugin"
+import { extractLatestUserText } from "./context-text.ts"
+
+export { extractLatestUserText }
 import { spawn } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
@@ -105,30 +108,58 @@ export function detectMemoryIntent(text: string): boolean {
   return MEMORY_INTENT.test(text)
 }
 
-function collectText(value: unknown, depth = 0): string {
-  if (depth > 4 || value === null || value === undefined) return ""
-  if (typeof value === "string") return value
-  if (Array.isArray(value)) return value.map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
-  if (typeof value === "object") {
-    const o = value as Record<string, unknown>
-    if (typeof o.text === "string" && (o.type === "text" || o.type === "input_text" || o.type === undefined)) {
-      return o.text
-    }
-    return [o.content, o.parts, o.text].map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
-  }
-  return ""
-}
+// collectText + extractLatestUserText ada di ./context-text.ts — salinan
+// kanonis identik antar-plugin (memory/reviewer/deployer/builder),
+// di-hash oleh test agar tidak drift. Lihat docs/arsitektur.md.
 
-/** Ekstrak teks pesan user terakhir dari berbagai bentuk pesan hook. */
-export function extractLatestUserText(messages: unknown): string {
-  if (!Array.isArray(messages)) return ""
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i] as Record<string, unknown> | undefined
-    if (!msg || msg.role !== "user") continue
-    const text = collectText(msg.content ?? msg.parts ?? msg.text)
-    if (text.trim()) return text
+/**
+ * Sidik jari murah isi konteks untuk cache pengukuran budget: jalan
+ * struktural menghitung panjang string + sampel hash (karakter awal,
+ * tengah, akhir tiap string) tanpa membangun string JSON raksasa.
+ * Dipakai hanya untuk memutuskan hit/miss cache — angka token tetap
+ * dihitung penuh lewat estimateTokens pada miss pertama.
+ */
+export function budgetSignature(messages: unknown, system: unknown, tools: unknown): string {
+  let chars = 0
+  let hash = 0
+  const mix = (n: number) => {
+    hash = Math.imul(hash ^ (n | 0), 2654435761) >>> 0
   }
-  return ""
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 6 || v === null || v === undefined) return
+    if (typeof v === "string") {
+      chars += v.length
+      if (v.length > 0) {
+        mix(v.length)
+        mix(v.charCodeAt(0))
+        mix(v.charCodeAt(v.length >> 1))
+        mix(v.charCodeAt(v.length - 1))
+      }
+      return
+    }
+    if (typeof v === "number" || typeof v === "boolean") {
+      mix(Number(v))
+      return
+    }
+    if (Array.isArray(v)) {
+      mix(v.length)
+      for (const item of v) walk(item, depth + 1)
+      return
+    }
+    if (typeof v === "object") {
+      const o = v as Record<string, unknown>
+      for (const k of Object.keys(o)) {
+        mix(k.length)
+        walk(o[k], depth + 1)
+      }
+    }
+  }
+  walk(messages, 0)
+  walk(system, 0)
+  walk(tools, 0)
+  const msgCount = Array.isArray(messages) ? messages.length : 0
+  const toolCount = tools && typeof tools === "object" ? Object.keys(tools as Record<string, unknown>).length : 0
+  return `${msgCount}|${toolCount}|${chars}|${hash.toString(36)}`
 }
 
 interface BudgetEstimate {
@@ -143,6 +174,7 @@ interface State {
   options: MemoryOptions
   activeSessions: Map<string, boolean>
   budgetBySession: Map<string, BudgetEstimate>
+  budgetCacheBySession: Map<string, { sig: string; tokens: number; chars: number }>
   compactRequestedAt: Map<string, number>
   recalledSessions: Set<string>
   sizeWarnedSessions: Set<string>
@@ -823,6 +855,7 @@ export default Plugin.define({
       options,
       activeSessions: new Map(),
       budgetBySession: new Map(),
+      budgetCacheBySession: new Map(),
       compactRequestedAt: new Map(),
       recalledSessions: new Set(),
       sizeWarnedSessions: new Set(),
@@ -919,15 +952,32 @@ export default Plugin.define({
           // system prompt dan skema tool yang benar-benar terkirim —
           // messages saja meremehkan biaya tetap request secara sistematis.
           try {
-            const serialized = JSON.stringify({
-              messages: event.messages ?? [],
-              system: event.system ?? [],
-              tools: event.tools ?? {},
-            })
-            const tokens = estimateTokens(serialized)
+            // Cache pengukuran per sesi: sidik jari struktural dibandingkan
+            // dulu — hit memakai token/chars tersimpan tanpa JSON.stringify
+            // seluruh konteks + regex estimasi ulang (skema tool besar).
+            const sig = budgetSignature(event.messages ?? [], event.system ?? [], event.tools ?? {})
+            const cached = sessionID ? state.budgetCacheBySession.get(sessionID) : undefined
+            let tokens: number
+            let chars: number
+            if (cached && cached.sig === sig) {
+              tokens = cached.tokens
+              chars = cached.chars
+            } else {
+              const serialized = JSON.stringify({
+                messages: event.messages ?? [],
+                system: event.system ?? [],
+                tools: event.tools ?? {},
+              })
+              tokens = estimateTokens(serialized)
+              chars = serialized.length
+              if (sessionID) {
+                state.budgetCacheBySession.set(sessionID, { sig, tokens, chars })
+                capSessionMap(state.budgetCacheBySession)
+              }
+            }
             state.budgetBySession.set(sessionID, {
               tokens,
-              chars: serialized.length,
+              chars,
               messages: Array.isArray(event.messages) ? event.messages.length : 0,
               at: new Date().toISOString(),
             })
@@ -974,6 +1024,7 @@ export default Plugin.define({
         await ctx.session.hook("compaction", async (event: any) => {
           state.recalledSessions.delete(String(event.sessionID ?? ""))
           state.sizeWarnedSessions.delete(String(event.sessionID ?? ""))
+          state.budgetCacheBySession.delete(String(event.sessionID ?? ""))
         })
       }
     } catch {}

@@ -1,15 +1,26 @@
 import { execFileSync } from "node:child_process"
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
+import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import plugin, { detectMemoryIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
+import plugin, { budgetSignature, detectMemoryIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { loadEntries, loadEntriesFor, looksLikeSecret, pruneCompactionSummaries, pruneCompactionSummaryText, recallEntries, saveEntries, saveEntriesFor, tokenize } from "../src/memory.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "memory-test-"))
 }
+
+describe("integrasi context-text", () => {
+  test("salinan context-text.ts identik dengan kanonis antar-plugin", () => {
+    // Hash SHA-256 salinan kanonis di memory/reviewer/deployer/builder.
+    // Ubah file ini hanya lewat keempat repo sekaligus + perbarui hash di sini.
+    const canonical = "8fe26e2872760a7cb9f31543f39ccbd96e5ab51d574bb8181d010d91455187be"
+    const src = fs.readFileSync(new URL("../src/context-text.ts", import.meta.url), "utf8")
+    assert.equal(crypto.createHash("sha256").update(src).digest("hex"), canonical)
+  })
+})
 
 async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
   // Isolasi bank global: test biasa tidak boleh membaca memory global
@@ -116,6 +127,18 @@ describe("wiring + auto on/off", () => {
       ]),
       "lanjutkan sesi sebelumnya",
     )
+  })
+
+  test("budgetSignature stabil untuk isi sama, berubah saat isi berubah", () => {
+    const msgs = [{ role: "user", content: [{ type: "text", text: "tolong ingat ini" }] }]
+    const sys = [{ type: "text", text: "sistem" }]
+    const tools = { memory_recall: { description: "cari memori" } }
+    const sig = budgetSignature(msgs, sys, tools)
+    const copy = (v: unknown) => JSON.parse(JSON.stringify(v)) as unknown
+    assert.equal(budgetSignature(copy(msgs), copy(sys), copy(tools)), sig)
+    const changed = [{ role: "user", content: [{ type: "text", text: "xolong ingat ini" }] }]
+    assert.notEqual(budgetSignature(changed, sys, tools), sig)
+    assert.notEqual(budgetSignature(msgs, sys, { ...tools, memory_budget: { description: "budget" } }), sig)
   })
 
   test("context hook: tersembunyi saat coding, muncul saat niat memori, menempel per sesi; budget tercatat", async () => {
