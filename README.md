@@ -8,6 +8,12 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Termux-lightgrey)
 [![Support via Saweria](https://img.shields.io/badge/Support-Saweria-orange)](https://saweria.co/AKaAturDompet)
 
+> **English summary:** Memory tools for OpenCode: selective project memory
+> (record/recall), structured session handoffs, compact context packs, a
+> context-size budget guard, and compaction pruning — tools stay hidden
+> (zero schema cost) until memory intent is detected. Full documentation
+> below is in Bahasa Indonesia.
+
 Plugin server OpenCode (V2) untuk efisiensi memori agent: pengetahuan
 proyek yang awet disimpan selektif di `.agent-memory/` (file teks biasa,
 bukan SQLite), ditarik hanya yang relevan per tugas, dan sesi disambung
