@@ -110,7 +110,10 @@ satu panggilan, bukan membaca ulang riwayat.
 
 Melaporkan estimasi ukuran konteks sesi ini dari pengukuran hook
 `context` (karakter pesan yang diagregasi, dikonversi dengan
-estimasi token kasar), dibandingkan `budgetTokens` dari config:
+estimasi token kasar), dibandingkan `budgetTokens` dari config.
+Pengukuran di-cache per sesi berdasarkan sidik jari struktural isi
+konteks dan dihitung ulang hanya bila isi berubah atau compaction
+terjadi:
 
 ```json
 {"ok":true,"estimated_tokens":1200,"chars":4800,"messages":9,"budget_tokens":120000,"over_budget":false,"measured_at":"…"}
