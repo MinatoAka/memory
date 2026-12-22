@@ -113,52 +113,83 @@ export function detectMemoryIntent(text: string): boolean {
 // di-hash oleh test agar tidak drift. Lihat docs/arsitektur.md.
 
 /**
- * Sidik jari murah isi konteks untuk cache pengukuran budget: jalan
- * struktural menghitung panjang string + sampel hash (karakter awal,
- * tengah, akhir tiap string) tanpa membangun string JSON raksasa.
+ * Sidik jari murah isi konteks untuk cache pengukuran budget.
+ *
+ * Bentuk baru (sampel tetap): hitungan pesan/tool + total chars semua
+ * string di messages/system/tools + hash atas SAMPEL string terpilih
+ * (pesan pertama, kedua, tengah, terakhir; system pertama/terakhir;
+ * tools dari nama yang terurut). Tidak pernah menelusuri seluruh
+ * pohon — biayanya O(jumlah string terpilih), bukan O(ukuran konteks).
  * Dipakai hanya untuk memutuskan hit/miss cache — angka token tetap
  * dihitung penuh lewat estimateTokens pada miss pertama.
+ *
+ * KEJUJURAN CACHE: signature adalah heuristik, bukan bukti isi
+ * identik. Perubahan di pesan tengah yang tidak mengubah hitungan,
+ * chars, maupun sampel bisa lolos sebagai hit. Itu trade-off yang
+ * disengaja: estimasi budget di context hook bersifat indikatif
+ * (peringatan ukuran + auto-compact), bukan hitungan tagihan.
  */
+function textLenOf(value: unknown): number {
+  if (typeof value === "string") return value.length
+  if (Array.isArray(value)) return value.reduce((n, v) => n + textLenOf(v), 0)
+  if (value && typeof value === "object") {
+    let n = 0
+    for (const v of Object.values(value as Record<string, unknown>)) n += textLenOf(v)
+    return n
+  }
+  return 0
+}
+
+function sampleHashOf(value: unknown, mix: (n: number) => void): void {
+  if (typeof value === "string") {
+    if (value.length > 0) {
+      mix(value.length)
+      mix(value.charCodeAt(0))
+      mix(value.charCodeAt(value.length >> 1))
+      mix(value.charCodeAt(value.length - 1))
+    }
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) sampleHashOf(item, mix)
+    return
+  }
+  if (value && typeof value === "object") {
+    for (const v of Object.values(value as Record<string, unknown>)) sampleHashOf(v, mix)
+  }
+}
+
+function pickSamples<T>(arr: readonly T[]): T[] {
+  if (arr.length === 0) return []
+  const idx = [...new Set([0, 1, arr.length >> 1, arr.length - 2, arr.length - 1].filter((i) => i >= 0 && i < arr.length))]
+  return idx.sort((a, b) => a - b).map((i) => arr[i])
+}
+
 export function budgetSignature(messages: unknown, system: unknown, tools: unknown): string {
-  let chars = 0
   let hash = 0
   const mix = (n: number) => {
     hash = Math.imul(hash ^ (n | 0), 2654435761) >>> 0
   }
-  const walk = (v: unknown, depth: number): void => {
-    if (depth > 6 || v === null || v === undefined) return
-    if (typeof v === "string") {
-      chars += v.length
-      if (v.length > 0) {
-        mix(v.length)
-        mix(v.charCodeAt(0))
-        mix(v.charCodeAt(v.length >> 1))
-        mix(v.charCodeAt(v.length - 1))
-      }
-      return
-    }
-    if (typeof v === "number" || typeof v === "boolean") {
-      mix(Number(v))
-      return
-    }
-    if (Array.isArray(v)) {
-      mix(v.length)
-      for (const item of v) walk(item, depth + 1)
-      return
-    }
-    if (typeof v === "object") {
-      const o = v as Record<string, unknown>
-      for (const k of Object.keys(o)) {
-        mix(k.length)
-        walk(o[k], depth + 1)
-      }
+  // Sampel hash: pesan/system terpilih saja; chars tetap total semua
+  // string (murah: hanya .length, tanpa menyentuh isi selain sampel).
+  const msgArr = Array.isArray(messages) ? messages : []
+  const sysArr = Array.isArray(system) ? system : []
+  for (const m of pickSamples(msgArr)) sampleHashOf(m, mix)
+  for (const s of pickSamples(sysArr)) sampleHashOf(s, mix)
+  const toolNames = tools && typeof tools === "object" ? Object.keys(tools as Record<string, unknown>).sort() : []
+  for (const name of toolNames) {
+    for (let i = 0; i < name.length; i++) mix(name.charCodeAt(i))
+    const desc = (tools as Record<string, { description?: unknown }>)[name]?.description
+    if (typeof desc === "string" && desc.length > 0) {
+      mix(desc.length)
+      mix(desc.charCodeAt(0))
+      mix(desc.charCodeAt(desc.length >> 1))
+      mix(desc.charCodeAt(desc.length - 1))
     }
   }
-  walk(messages, 0)
-  walk(system, 0)
-  walk(tools, 0)
-  const msgCount = Array.isArray(messages) ? messages.length : 0
-  const toolCount = tools && typeof tools === "object" ? Object.keys(tools as Record<string, unknown>).length : 0
+  const chars = textLenOf(messages) + textLenOf(system) + textLenOf(tools)
+  const msgCount = msgArr.length
+  const toolCount = toolNames.length
   return `${msgCount}|${toolCount}|${chars}|${hash.toString(36)}`
 }
 

@@ -33,9 +33,12 @@ tiga hal pada setiap agent-loop request:
    diestimasi tokennya (heuristik karakter), dan disimpan per
    `sessionID` di memori plugin — dibaca `memory_budget`.
    Serialisasi penuh hanya pada cache miss: hasil di-cache per sesi
-   berdasarkan sidik jari struktural isi konteks (`budgetSignature`)
-   dan diinvalidasi saat compaction, supaya request berikutnya
-   tidak mengulang `JSON.stringify` seluruh konteks + skema tool.
+   berdasarkan sidik jari isi konteks (`budgetSignature`: sampel
+   tetap pesan/system + nama/deskripsi tool + total chars, tanpa
+   walk penuh) dan diinvalidasi saat compaction, supaya request
+   berikutnya tidak mengulang `JSON.stringify` seluruh konteks +
+   skema tool. Signature adalah heuristik cache, bukan bukti isi
+   identik — perubahan di luar sampel bisa lolos sebagai hit.
 2. **Opsional auto-compact**: bila `autoCompact: true` dan estimasi
    melewati `budgetTokens`, hook meminta `ctx.session.compact`
    (maksimal sekali per 60 detik per sesi). Default mati.

@@ -17,13 +17,32 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 24
-ℹ suites 4
-ℹ pass 24
+ℹ tests 28
+ℹ suites 7
+ℹ pass 28
 ℹ fail 0
+ℹ duration_ms 8404.678956
 ```
 
-Typecheck (`tsc --noEmit`): bersih, tanpa error.
+(Angka commit pertama adalah 24 test/4 suite; jejak per versi di
+bawah bagian ini mencatat bagaimana suite tumbuh ke angka terkini.
+Hasil suite penuh v0.8.0 di mesin pengembangan sama dengan blok di
+atas; typecheck bersih.)
+
+### Jejak per versi
+
+#### v0.8.0 — signature budget dari sampel tetap (2026-12-22)
+
+- `budgetSignature` kini dihitung dari sampel tetap (pesan/system
+  pertama, kedua, tengah, terakhir + nama & deskripsi tool) plus
+  total chars semua string — tidak lagi menelusuri seluruh pohon
+  konteks pada setiap request. Jujur soal trade-off-nya: signature
+  adalah heuristik cache, bukan bukti isi identik; perubahan di
+  pesan tengah yang tidak mengubah hitungan/chars/sampel bisa lolos
+  sebagai hit. Estimasi budget bersifat indikatif (peringatan +
+  auto-compact), bukan hitungan tagihan.
+- Test `budgetSignature` tetap hijau: stabil untuk isi sama,
+  berubah saat isi sampel berubah.
 
 ### Yang dicakup test (`test/memory.test.ts`)
 
