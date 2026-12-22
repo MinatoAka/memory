@@ -4,7 +4,7 @@
 
 ```
 src/
-  index.ts    Registrasi plugin, 10 tool memory_*, hook context
+  index.ts    Registrasi plugin, 11 tool memory_*, hook context
               (auto on/off + pengukuran budget), slash command
               /memory-on & /memory-off
   memory.ts   Store file .agent-memory/ (JSONL + handoff JSON),

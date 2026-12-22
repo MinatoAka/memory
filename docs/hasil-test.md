@@ -65,3 +65,39 @@ sungguhan.
 - `autoCompact` tidak diuji menembak compaction sungguhan — yang
   teruji adalah jalur pengukuran dan visibilitas hook-nya; perilaku
   compaction itu sendiri milik host OpenCode.
+
+### Jejak per versi
+
+#### v0.8.0 — signature budget dari sampel tetap (2026-12-22)
+
+- `budgetSignature` kini dihitung dari sampel tetap (pesan/system
+  pertama, kedua, tengah, terakhir + nama & deskripsi tool) plus
+  total chars semua string — tidak lagi menelusuri seluruh pohon
+  konteks pada setiap request. Signature adalah heuristik cache,
+  bukan bukti isi identik; perubahan di luar sampel bisa lolos
+  sebagai hit. Estimasi budget bersifat indikatif (peringatan +
+  auto-compact), bukan hitungan tagihan.
+- Suite v0.8.0: tests 28, suites 7, pass 28, fail 0
+  (duration_ms 8404.678956); typecheck bersih.
+
+#### v0.9.0 — decay, konsolidasi DREAM, mirror Markdown, memory blocks (2026-12-22)
+
+- **Decay ranking**: `scoreEntryDetailed` menambah bonus recency
+  kecil yang dibatasi (maks. +2; <1 hari = 2, <7 hari = 1, <30 hari
+  = 0,5) dari `lastUsedAt` — tidak pernah membalikkan relevansi
+  keyword (teruji: entri basi yang sangat cocok tetap mengalahkan
+  entri segar yang hanya cocok sebagian).
+- **Konsolidasi DREAM** (`memory_prune mode:"consolidate"`):
+  mengelompokkan entri yang berbagi ≥2 token kuat dari key+tags
+  (duplikat konten persis tetap wilayah prune lama) dan mengusulkan
+  merge ke satu kanonis (uses tertinggi, lalu terbaru) dengan jejak
+  `[digabung dari: ...]`; tanpa `confirm` hanya laporan.
+- **Mirror Markdown**: setiap save juga menulis `memories.md`
+  human-readable yang di-regenerasi penuh; JSONL tetap source of
+  truth mesin, edit manual pada `.md` tidak dibaca balik.
+- **Memory blocks** (tool ke-11 `memory_blocks`): entri bertag
+  `block:<nama>` di-render beranggaran (maks. 4.000 char, potong di
+  batas baris). Injeksi otomatis hanya bila opsi plugin
+  `blocks: true` — default mati, nol beban tambahan.
+- Suite: tests 32, suites 8, pass 32, fail 0
+  (duration_ms 16307.051921); typecheck bersih.

@@ -40,7 +40,8 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 | `memory_handoff` | Simpan ringkasan akhir sesi terstruktur: goal, done, decisions + alasannya, files, next steps, pitfalls. |
 | `memory_context` | Paket konteks ringkas: handoff terakhir + memori relevan (± estimasi token) — pengganti murah untuk membaca ulang riwayat proyek. |
 | `memory_budget` | Estimasi ukuran konteks sesi ini dari hook context, dibandingkan anggaran `budgetTokens`. |
-| `memory_prune` | Laporkan ingatan usang/duplikat; hapus hanya bila `confirm: true`. |
+| `memory_prune` | Laporkan ingatan usang/duplikat; hapus hanya bila `confirm: true`. Mode `consolidate` mengusulkan merge entri tumpang-tindih ke satu kanonis berjejak asal. |
+| `memory_blocks` | Render blok memori bernama (tag `block:<nama>`) beranggaran 4.000 char; injeksi otomatis hanya bila opsi `blocks: true`. |
 | `memory_storage` | Laporan ukuran DB sesi OpenCode: file/WAL/freelist, sesi tergemuk, compaction per status, orphan — read-only satu panggilan. |
 | `memory_maintenance` | Pemeliharaan DB terkonfirmasi: backup otomatis, prune compaction lama/gagal + orphan, checkpoint + vacuum bila freelist besar, verifikasi integritas. |
 | `memory_db_inspect` | Inspeksi SQLite read-only: skema + rowcount + sampel/query ter-cap dengan EXPLAIN opsional — tidak pernah menulis. |
@@ -53,10 +54,10 @@ memory/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 10 tool, hook auto on/off + budget, slash command
+│   ├── index.ts               Registrasi plugin, 11 tool, hook auto on/off + budget, slash command
 │   ├── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
 │   └── context-text.ts        Helper teks pesan hook (salinan kanonis antar-plugin)
-├── test/memory.test.ts        28 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget)
+├── test/memory.test.ts        32 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

@@ -7,12 +7,15 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import {
+  applyConsolidation,
   estimateTokens,
   loadEntriesFor,
   loadHandoff,
   looksLikeSecret,
+  proposeConsolidations,
   pruneCompactionSummaries,
   recallEntries,
+  renderMemoryBlocks,
   saveEntriesFor,
   saveHandoff,
   type Handoff,
@@ -35,6 +38,8 @@ export interface MemoryOptions {
   pruneSummary: boolean
   /** Persen budgetTokens tempat peringatan ukuran sesi disuntikkan sekali per sesi (0 = mati). */
   sizeWarnPct: number
+  /** Memory blocks bernama yang selalu di-inject bersama auto-recall (default mati = nol beban tambahan). */
+  blocks: boolean
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): MemoryOptions {
@@ -54,11 +59,30 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Memory
       typeof o.sizeWarnPct === "number" && Number.isFinite(o.sizeWarnPct) && o.sizeWarnPct >= 0 && o.sizeWarnPct <= 100
         ? Math.round(o.sizeWarnPct)
         : 75,
+    blocks: o.blocks === true,
   }
 }
 
 /** Susun teks auto-recall awal sesi dari handoff + recall relevan (dibatasi ukuran). */
-export function buildAutoRecallText(root: string, query: string): string {
+export function buildMemoryBlocksText(root: string): string {
+  const byKey = new Map<string, MemoryEntry>()
+  for (const e of loadEntriesFor(root, "global")) byKey.set(e.key, e)
+  for (const e of loadEntriesFor(root, "project")) byKey.set(e.key, e)
+  const blocks: Array<{ name: string; content: string }> = []
+  for (const e of byKey.values()) {
+    const blockTag = e.tags.map((t) => t.trim().toLowerCase()).find((t) => t.startsWith("block:"))
+    if (!blockTag) continue
+    const name = blockTag.slice("block:".length).trim()
+    if (!name) continue
+    blocks.push({ name, content: e.content })
+  }
+  if (!blocks.length) return ""
+  blocks.sort((a, b) => a.name.localeCompare(b.name))
+  return renderMemoryBlocks(blocks)
+}
+
+/** Susun teks auto-recall awal sesi dari handoff + recall relevan (dibatasi ukuran). */
+export function buildAutoRecallText(root: string, query: string, includeBlocks: boolean = false): string {
   const parts: string[] = []
   const handoff = loadHandoff(root)
   if (handoff) {
@@ -98,7 +122,9 @@ export function buildAutoRecallText(root: string, query: string): string {
   }
   // Konten bank tidak boleh bisa menutup bingkai <memory> kita sendiri.
   const clean = parts.join("\n\n").replace(/<\s*\/\s*memory/gi, "[memory]")
-  return clean ? `<memory>\n${truncate(clean, 1800)}\n</memory>` : ""
+  const blocksText = includeBlocks ? buildMemoryBlocksText(root) : ""
+  const body = [clean, blocksText].filter(Boolean).join("\n\n")
+  return body ? `<memory>\n${truncate(body, 1800)}\n</memory>` : ""
 }
 
 const MEMORY_INTENT =
@@ -809,11 +835,53 @@ finally:
         ? Math.round(input.maxAgeDays)
         : 90
     const confirm = input?.confirm === true
+    const mode = str(input?.mode)
     const scopeRaw = str(input?.scope)
     if (scopeRaw && scopeRaw !== "project" && scopeRaw !== "global" && scopeRaw !== "all") {
       return jsonResult({ ok: false, total: 0, candidates: [], removed: 0, error: 'scope harus "project", "global", atau "all"' })
     }
     const scopes: MemoryScope[] = scopeRaw === "global" ? ["global"] : scopeRaw === "all" ? ["project", "global"] : ["project"]
+
+    // Mode consolidate (DREAM berbasis aturan): usulan merge entri
+    // tumpang-tindih ke satu kanonis. Tanpa confirm hanya laporan;
+    // tanpa mode ini perilaku prune lama (stale + duplikat persis).
+    if (mode === "consolidate") {
+      const proposalsAll: Array<Record<string, unknown>> = []
+      let totalBefore = 0
+      for (const scope of scopes) {
+        const entries = loadEntriesFor(root, scope)
+        totalBefore += entries.length
+        for (const p of proposeConsolidations(entries)) {
+          proposalsAll.push({ ...p, scope, reason: `DREAM: ${p.merge.length} entri tumpang-tindih (token bersama: ${p.sharedTokens.join(", ")})` })
+        }
+      }
+      if (!confirm) {
+        return jsonResult({ ok: true, mode: "consolidate", total: totalBefore, proposals: proposalsAll, merged: 0 })
+      }
+      let mergedCount = 0
+      let remainingTotal = 0
+      const errors: string[] = []
+      for (const scope of scopes) {
+        let current = loadEntriesFor(root, scope)
+        const mine = proposalsAll.filter((p) => p.scope === scope)
+        try {
+          for (const p of mine) {
+            const before = current.length
+            current = applyConsolidation(current, p as never)
+            if (current.length < before) mergedCount += before - current.length
+          }
+          saveEntriesFor(root, scope, current)
+          remainingTotal += current.length
+        } catch (err) {
+          remainingTotal += current.length
+          errors.push(`${scope}: ${(err as Error).message}`)
+        }
+      }
+      if (errors.length) {
+        return jsonResult({ ok: false, partial: true, mode: "consolidate", total: remainingTotal, proposals: proposalsAll, merged: mergedCount, error: `consolidate sebagian gagal: ${errors.join("; ")}` })
+      }
+      return jsonResult({ ok: true, mode: "consolidate", total: remainingTotal, proposals: proposalsAll, merged: mergedCount })
+    }
     const cutoff = Date.now() - maxAgeDays * 86400000
     const candidates: { key: string; scope: MemoryScope; reason: string; updated_at: string }[] = []
     const keysByScope = new Map<MemoryScope, Set<string>>()
@@ -872,7 +940,12 @@ finally:
     return jsonResult({ ok: true, total: remainingTotal, candidates, removed })
   }
 
-  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool, dbInspect: dbInspectTool, catalog: catalogTool }
+  const blocksTool = async () => {
+    const text = buildMemoryBlocksText(root)
+    return jsonResult({ ok: true, blocks_enabled: options.blocks, text: text || "", chars: text.length })
+  }
+
+  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool, dbInspect: dbInspectTool, catalog: catalogTool, blocks: blocksTool }
 }
 
 export default Plugin.define({
@@ -953,7 +1026,7 @@ export default Plugin.define({
           if (options.autoRecall && sessionID && !state.recalledSessions.has(sessionID)) {
             try {
               const query = extractLatestUserText(event.messages)
-              const text = buildAutoRecallText(state.root, query)
+              const text = buildAutoRecallText(state.root, query, options.blocks)
               if (!text) {
                 state.recalledSessions.add(sessionID)
                 capSessionMap(state.recalledSessions)
@@ -1242,13 +1315,14 @@ export default Plugin.define({
       editor.add({
         name: "prune",
         description:
-          "List stale (older than maxAgeDays since last use/update) and duplicate-content memories; with confirm:true, delete exactly those candidates.",
+          "List stale (older than maxAgeDays since last use/update) and duplicate-content memories; with confirm:true, delete exactly those candidates. With mode:'consolidate', instead proposes deterministic merges of strongly overlapping entries (shared key/tag tokens) into one canonical entry carrying provenance; confirm:true applies them.",
         input: {
           type: "object",
           properties: {
             maxAgeDays: { type: "integer", minimum: 0, description: "Staleness threshold in days (default 90)" },
-            confirm: { type: "boolean", description: "Actually delete the candidates (default false: report only)" },
+            confirm: { type: "boolean", description: "Actually delete/merge the candidates (default false: report only)" },
             scope: { type: "string", enum: ["project", "global", "all"], description: "Which banks to prune (default project)" },
+            mode: { type: "string", enum: ["consolidate"], description: "Optional consolidation (DREAM) mode instead of stale/duplicate deletion" },
           },
           additionalProperties: false,
         },
@@ -1266,6 +1340,20 @@ export default Plugin.define({
         },
         options: { namespace: "memory", codemode: true },
         execute: tools.prune,
+      })
+      editor.add({
+        name: "blocks",
+        description:
+          "Render named memory blocks (entries tagged block:<name>, e.g. block:persona) within a fixed character budget, the same rendering auto-recall injects when the blocks option is on. Read-only; with blocks off it still renders so you can preview.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.blocks,
       })
       editor.add({
         name: "storage",

@@ -92,6 +92,7 @@ function saveEntriesToDir(dir: string, entries: MemoryEntry[]): void {
   const text = entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : "")
   fs.writeFileSync(tmp, text, "utf8")
   fs.renameSync(tmp, file)
+  writeEntriesMarkdown(dir, entries)
 }
 
 export function saveEntries(root: string, entries: MemoryEntry[]): void {
@@ -169,9 +170,28 @@ export function scoreEntry(entry: MemoryEntry, queryTokens: string[]): number {
   return scoreEntryDetailed(entry, queryTokens).score
 }
 
+/**
+ * Komponen recency (decay) yang DIBATASI: bonus kecil maksimum +2,
+ * hanya bila entri baru saja dipakai/diupdate. Entri tanpa cap waktu
+ * yang terbaca mendapat 0. Sengaja kecil supaya tidak pernah
+ * membalikkan relevansi keyword — entri basi yang sangat cocok
+ * tetap mengalahkan entri segar yang hanya cocok sebagian.
+ */
+export function recencyBonus(entry: MemoryEntry, now: number = Date.now()): number {
+  const stamp = Date.parse(entry.lastUsedAt ?? entry.updatedAt ?? entry.createdAt)
+  if (!Number.isFinite(stamp)) return 0
+  const ageDays = (now - stamp) / 86400000
+  if (ageDays < 0) return 2
+  if (ageDays < 1) return 2
+  if (ageDays < 7) return 1
+  if (ageDays < 30) return 0.5
+  return 0
+}
+
 export function scoreEntryDetailed(
   entry: MemoryEntry,
   queryTokens: string[],
+  now: number = Date.now(),
 ): { score: number; matchedTokens: number; strongHit: boolean; matchedTokenList: string[] } {
   if (!queryTokens.length) return { score: 0, matchedTokens: 0, strongHit: false, matchedTokenList: [] }
   const keyLower = entry.key.toLowerCase()
@@ -203,6 +223,7 @@ export function scoreEntryDetailed(
       matchedTokenList.push(tok)
     }
   }
+  if (score > 0) score += recencyBonus(entry, now)
   return { score, matchedTokens, strongHit, matchedTokenList }
 }
 
@@ -229,6 +250,7 @@ export function recallEntries(
   query: string,
   limit: number,
   thresholds?: RecallThresholds,
+  now: number = Date.now(),
 ): ScoredEntry[] {
   const toks = tokenize(query)
   if (!toks.length) return []
@@ -236,7 +258,7 @@ export function recallEntries(
   const minMatched = thresholds?.minMatched ?? 1
   return entries
     .map((entry) => {
-      const { score, matchedTokens, strongHit, matchedTokenList } = scoreEntryDetailed(entry, toks)
+      const { score, matchedTokens, strongHit, matchedTokenList } = scoreEntryDetailed(entry, toks, now)
       return { entry, score, matchedTokens, strongHit, matchedTokenList }
     })
     .filter((s) => s.score > minScore && s.matchedTokens >= minMatched)
@@ -307,4 +329,169 @@ export function estimateTokens(text: string): number {
   if (!text) return 0
   const cjk = text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g)?.length ?? 0
   return Math.max(1, cjk + Math.ceil((text.length - cjk) / 4))
+}
+
+// --- konsolidasi DREAM (usulan merge berbasis aturan) ------------------------
+// Mengelompokkan entri yang sangat tumpang tindih (berbagi >=2 token
+// kuat dari key+tags, BUKAN duplikat konten persis — itu wilayah prune
+// yang sudah ada) dan mengusulkan satu entri kanonis: uses tertinggi,
+// lalu terbaru. Tanpa confirm tidak ada yang berubah; dengan confirm
+// entri sumber dihapus dan kanonis menanggung jejak asal + uses gabungan.
+
+export interface ConsolidationProposal {
+  keep: string
+  merge: string[]
+  sharedTokens: string[]
+  provenance: string[]
+}
+
+function strongTokensOf(entry: MemoryEntry): Set<string> {
+  const toks = new Set<string>()
+  for (const t of tokenize(entry.key)) toks.add(t)
+  for (const tag of entry.tags) for (const t of tokenize(tag)) toks.add(t)
+  return toks
+}
+
+export function proposeConsolidations(entries: MemoryEntry[]): ConsolidationProposal[] {
+  const byPair = new Map<string, string[]>()
+  const tokenSets = entries.map((e) => strongTokensOf(e))
+  const parent = entries.map((_, i) => i)
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]]
+      x = parent[x]
+    }
+    return x
+  }
+  const union = (a: number, b: number) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent[rb] = ra
+  }
+  const sharedByRoot = new Map<number, Set<string>>()
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      const shared = [...tokenSets[i]].filter((t) => tokenSets[j].has(t))
+      if (shared.length < 2) continue
+      // Duplikat konten persis sudah ditangani prune lama; jangan dobel.
+      if (entries[i].content.trim().toLowerCase() === entries[j].content.trim().toLowerCase()) continue
+      union(i, j)
+      const rootIdx = find(i)
+      if (!sharedByRoot.has(rootIdx)) sharedByRoot.set(rootIdx, new Set())
+      for (const t of shared) sharedByRoot.get(rootIdx)!.add(t)
+      void byPair
+    }
+  }
+  const groups = new Map<number, number[]>()
+  entries.forEach((_, i) => {
+    const r = find(i)
+    if (!groups.has(r)) groups.set(r, [])
+    groups.get(r)!.push(i)
+  })
+  const proposals: ConsolidationProposal[] = []
+  for (const idxs of groups.values()) {
+    if (idxs.length < 2) continue
+    const sorted = [...idxs].sort((a, b) => {
+      const ea = entries[a]
+      const eb = entries[b]
+      if (eb.uses !== ea.uses) return eb.uses - ea.uses
+      return String(eb.updatedAt).localeCompare(String(ea.updatedAt))
+    })
+    const [keepIdx, ...rest] = sorted
+    const keep = entries[keepIdx]
+    const mergedKeys = rest.map((i) => entries[i].key)
+    proposals.push({
+      keep: keep.key,
+      merge: mergedKeys,
+      sharedTokens: [...(sharedByRoot.get(find(keepIdx)) ?? [])].sort(),
+      provenance: mergedKeys,
+    })
+  }
+  proposals.sort((a, b) => a.keep.localeCompare(b.keep))
+  return proposals
+}
+
+export function applyConsolidation(entries: MemoryEntry[], proposal: ConsolidationProposal): MemoryEntry[] {
+  const drop = new Set(proposal.merge)
+  const keepEntry = entries.find((e) => e.key === proposal.keep)
+  if (!keepEntry) return entries
+  const merged = entries.filter((e) => drop.has(e.key))
+  const totalUses = [keepEntry, ...merged].reduce((n, e) => n + (e.uses || 0), 0)
+  const provenanceLine = merged.length ? `\n[digabung dari: ${merged.map((e) => e.key).join(", ")}]` : ""
+  const nowIso = new Date().toISOString()
+  return entries
+    .filter((e) => !drop.has(e.key))
+    .map((e) =>
+      e.key === proposal.keep
+        ? {
+            ...e,
+            content: e.content.includes("[digabung dari:") ? e.content : e.content + provenanceLine,
+            uses: totalUses,
+            updatedAt: nowIso,
+            lastUsedAt: nowIso,
+          }
+        : e,
+    )
+}
+
+// --- mirror Markdown (human-readable, turunan dari JSONL) -------------------
+// JSONL tetap source of truth mesin. File ini di-regenerasi SETIAP save
+// supaya manusia bisa membaca/mengoreksi bank tanpa membuka JSON mentah.
+// Edit manual pada .md TIDAK dibaca balik — koreksi harus lewat record.
+
+export const MEMORIES_MD_FILE = "memories.md"
+
+export function renderEntriesMarkdown(entries: MemoryEntry[]): string {
+  const lines: string[] = [
+    "# Agent Memory Bank",
+    "",
+    `> ${entries.length} entri. File ini turunan dari memories.jsonl (source of truth) — di-regenerasi tiap save. Koreksi isi lewat memory_record, bukan edit file ini.`,
+    "",
+  ]
+  for (const e of [...entries].sort((a, b) => a.key.localeCompare(b.key))) {
+    lines.push(`## ${e.key}`)
+    lines.push("")
+    if (e.tags.length) lines.push(`Tags: ${e.tags.join(", ")}`)
+    lines.push(`Uses: ${e.uses} · Updated: ${e.updatedAt || "-"}${e.lastUsedAt ? ` · Last used: ${e.lastUsedAt}` : ""}`)
+    lines.push("")
+    lines.push(e.content)
+    lines.push("")
+  }
+  return lines.join("\n")
+}
+
+export function writeEntriesMarkdown(dir: string, entries: MemoryEntry[]): void {
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, MEMORIES_MD_FILE), renderEntriesMarkdown(entries), "utf8")
+  } catch {}
+}
+
+// --- memory blocks (blok bernama beranggaran, ala tier inti) ----------------
+
+export interface MemoryBlock {
+  name: string
+  content: string
+}
+
+export const MEMORY_BLOCK_MAX_CHARS = 4000
+
+/** Render blok-blok bernama dengan anggaran total; blok yang tak muat dipotong di batas baris. */
+export function renderMemoryBlocks(blocks: MemoryBlock[], maxChars: number = MEMORY_BLOCK_MAX_CHARS): string {
+  const parts: string[] = ["<memory_blocks>"]
+  let used = parts[0].length
+  for (const b of blocks) {
+    const head = `[${b.name}]`
+    const room = Math.max(0, maxChars - used - head.length - 2)
+    if (room <= 0) break
+    let body = b.content
+    if (body.length > room) {
+      const cut = body.lastIndexOf("\n", room)
+      body = (cut > 200 ? body.slice(0, cut) : body.slice(0, room)) + "\n…[blok terpotong anggaran]"
+    }
+    parts.push(`${head}\n${body}`)
+    used += head.length + 2 + body.length
+  }
+  parts.push("</memory_blocks>")
+  return parts.join("\n")
 }

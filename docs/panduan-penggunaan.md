@@ -121,7 +121,7 @@ terjadi:
 
 Belum ada pengukuran untuk sesi ini → `ok:false` dengan penjelasan.
 
-### `memory_prune` `{maxAgeDays?, confirm?, scope?}`
+### `memory_prune` `{maxAgeDays?, confirm?, scope?, mode?}`
 
 Melaporkan kandidat pembersihan tanpa menghapus apa pun:
 entri yang tidak dipakai/diperbarui lebih lama dari ambang hari
@@ -130,6 +130,34 @@ yang paling baru diperbarui). `scope` memilih banknya (`project`
 default / `global` / `all`); kandidat selalu disertai field
 `scope`-nya masing-masing. Dengan `confirm: true`, tepat
 kandidat itulah yang dihapus dari banknya dan sisanya ditulis ulang.
+
+Dengan `mode: "consolidate"` perilakunya berganti ke konsolidasi
+DREAM berbasis aturan: entri yang berbagi ≥2 token kuat dari
+key+tags (duplikat konten persis tetap wilayah mode biasa)
+diusulkan melebur ke satu entri kanonis — `uses` tertinggi, lalu
+terbaru — yang membawa jejak `[digabung dari: ...]`; `uses` entri
+sumber dijumlahkan ke kanonis. Tanpa `confirm` hanya laporan
+usulan (`proposals` + `merged: 0`); dengan `confirm: true` usulan
+itu diterapkan per bank.
+
+Catatan penyimpanan: setiap save juga menulis `memories.md`
+human-readable di folder bank yang sama (di-regenerasi penuh,
+diurutkan per kunci). `memories.jsonl` tetap source of truth
+mesin — mengedit `.md` dengan tangan tidak dibaca balik; koreksi
+isi selalu lewat `memory_record`.
+
+Salah satu dari `memory_recall` kini menambah bonus recency kecil
+yang dibatasi (maks. +2) dari `lastUsedAt` — entri segar sedikit
+diutamakan, tapi tidak pernah membalikkan relevansi kata.
+
+### `memory_blocks` `{}` → `{ok, blocks_enabled, text, chars}`
+
+M-render memory blocks bernama dari entri bertag `block:<nama>`
+(mis. `block:persona`) dengan anggaran total 4.000 char (dipotong
+di batas baris). Blocks hanya di-inject otomatis bersama
+auto-recall bila opsi plugin `"blocks": true` — default mati,
+nol beban tambahan per request. Tool ini tetap bisa dipanggil
+untuk preview kapan pun.
 
 ### `memory_storage` `{dbPath?, limit?, warnSessionMB?}` → `{ok, db_path, sizes, freelist_bytes, counts, integrity, top_sessions, oversized_sessions}`
 

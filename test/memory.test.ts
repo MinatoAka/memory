@@ -90,7 +90,7 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
 }
 
 describe("wiring + auto on/off", () => {
-  test("sepuluh tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
+  test("sebelas tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     assert.equal(resolveOptions({}).budgetTokens, 120000)
@@ -98,6 +98,7 @@ describe("wiring + auto on/off", () => {
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
+        "memory_blocks",
         "memory_budget",
         "memory_catalog",
         "memory_context",
@@ -683,5 +684,78 @@ describe("storage report + maintenance db (fixture sqlite)", () => {
     // Tidak ada yang terhapus oleh percobaan tulis di atas.
     const recount = await call("memory_db_inspect", { dbPath, table: "session_message" })
     assert.equal(recount.row_count, 6)
+  })
+})
+
+describe("decay + konsolidasi + mirror + blocks", () => {
+  const entry = (over: Partial<import("../src/memory.ts").MemoryEntry> = {}): import("../src/memory.ts").MemoryEntry => ({
+    key: "k",
+    content: "isi database penting untuk proyek",
+    tags: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    uses: 0,
+    ...over,
+  })
+
+  test("decay: entri segar mendapat bonus kecil, tidak pernah membalikkan relevansi", async () => {
+    const { recencyBonus, scoreEntryDetailed, tokenize } = await import("../src/memory.ts")
+    const now = Date.parse("2026-12-22T00:00:00.000Z")
+    const fresh = entry({ lastUsedAt: "2026-12-22T00:00:00.000Z" })
+    const stale = entry({ lastUsedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" })
+    assert.equal(recencyBonus(fresh, now), 2)
+    assert.equal(recencyBonus(stale, now), 0)
+    // Relevansi kuat pada entri basi tetap mengalahkan cocok sebagian pada entri segar.
+    const toks = tokenize("database proyek")
+    const strongStale = scoreEntryDetailed(entry({ key: "database-proyek", content: "", lastUsedAt: "2026-01-01T00:00:00.000Z" }), toks, now)
+    const weakFresh = scoreEntryDetailed(entry({ key: "lain", content: "database", lastUsedAt: "2026-12-22T00:00:00.000Z" }), toks, now)
+    assert.ok(strongStale.score > weakFresh.score, `${strongStale.score} vs ${weakFresh.score}`)
+  })
+
+  test("consolidate: usulan merge tumpang-tindih, dry-run tidak mengubah, confirm menggabungkan", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "deploy-db-migration", content: "migrasi database production wajib backup dulu sebelum deploy", tags: ["database", "deploy"] })
+    await call("memory_record", { key: "deploy-db-backup", content: "backup database sebelum migrasi production adalah langkah wajib", tags: ["database", "deploy"] })
+    await call("memory_record", { key: "unrelated-ui", content: "warna tombol utama biru untuk kontras", tags: ["ui"] })
+
+    const dry = await call("memory_prune", { mode: "consolidate" })
+    assert.equal(dry.ok, true, JSON.stringify(dry))
+    assert.ok(dry.proposals.length >= 1, JSON.stringify(dry.proposals))
+    assert.equal(dry.merged, 0)
+    const recallDry = await call("memory_recall", { query: "backup migrasi" })
+    assert.ok(recallDry.results.length >= 2, JSON.stringify(recallDry))
+
+    const done = await call("memory_prune", { mode: "consolidate", confirm: true })
+    assert.equal(done.ok, true, JSON.stringify(done))
+    assert.ok(done.merged >= 1)
+    const after = await call("memory_recall", { query: "backup migrasi" })
+    const survivor = after.results.find((m: any) => /digabung dari/.test(m.content))
+    assert.ok(survivor, "entri kanonis harus membawa jejak asal gabungan")
+  })
+
+  test("mirror Markdown: memories.md ter-regenerasi tiap save dan bisa dibaca manusia", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "mirror-test", content: "isi yang bisa dibaca manusia", tags: ["test"] })
+    const mdPath = path.join(root, ".agent-memory", "memories.md")
+    assert.ok(fs.existsSync(mdPath), "memories.md harus ada sesudah record")
+    const md = fs.readFileSync(mdPath, "utf8")
+    assert.match(md, /# Agent Memory Bank/)
+    assert.match(md, /## mirror-test/)
+    assert.match(md, /isi yang bisa dibaca manusia/)
+  })
+
+  test("blocks: entri bertag block:<nama> ter-render beranggaran, opsi blocks mati tidak menginject", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "persona-block", content: "Saya asisten presisi berbahasa Indonesia.", tags: ["block:persona"] })
+    const out = await call("memory_blocks", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.blocks_enabled, false)
+    assert.match(out.text, /<memory_blocks>/)
+    assert.match(out.text, /\[persona\]/)
+    assert.match(out.text, /Saya asisten presisi/)
+    assert.ok(out.chars <= 4000)
   })
 })
