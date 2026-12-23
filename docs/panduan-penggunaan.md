@@ -111,6 +111,10 @@ satu panggilan, bukan membaca ulang riwayat.
 Melaporkan estimasi ukuran konteks sesi ini dari pengukuran hook
 `context` (karakter pesan yang diagregasi, dikonversi dengan
 estimasi token kasar), dibandingkan `budgetTokens` dari config.
+Field `breakdown` memecah estimasi itu per sumber —
+`messages`/`system`/`tools`, masing-masing `{chars, tokens}` —
+dari pengukuran yang sama (jumlah bagian ≈ total; selisih hanya
+overhead kunci JSON pembungkus dan pembulatan estimator).
 Pengukuran di-cache per sesi berdasarkan sidik jari struktural isi
 konteks dan dihitung ulang hanya bila isi berubah atau compaction
 terjadi:

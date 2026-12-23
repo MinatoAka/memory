@@ -219,11 +219,23 @@ export function budgetSignature(messages: unknown, system: unknown, tools: unkno
   return `${msgCount}|${toolCount}|${chars}|${hash.toString(36)}`
 }
 
+interface BudgetPart {
+  chars: number
+  tokens: number
+}
+
+interface BudgetBreakdown {
+  messages: BudgetPart
+  system: BudgetPart
+  tools: BudgetPart
+}
+
 interface BudgetEstimate {
   tokens: number
   chars: number
   messages: number
   at: string
+  breakdown?: BudgetBreakdown
 }
 
 interface State {
@@ -231,7 +243,7 @@ interface State {
   options: MemoryOptions
   activeSessions: Map<string, boolean>
   budgetBySession: Map<string, BudgetEstimate>
-  budgetCacheBySession: Map<string, { sig: string; tokens: number; chars: number }>
+  budgetCacheBySession: Map<string, { sig: string; tokens: number; chars: number; breakdown?: BudgetBreakdown }>
   compactRequestedAt: Map<string, number>
   recalledSessions: Set<string>
   sizeWarnedSessions: Set<string>
@@ -826,6 +838,7 @@ finally:
       budget_tokens: options.budgetTokens,
       over_budget: est.tokens > options.budgetTokens,
       measured_at: est.at,
+      breakdown: est.breakdown ?? null,
     })
   }
 
@@ -1063,9 +1076,11 @@ export default Plugin.define({
             const cached = sessionID ? state.budgetCacheBySession.get(sessionID) : undefined
             let tokens: number
             let chars: number
+            let breakdown: BudgetBreakdown | undefined
             if (cached && cached.sig === sig) {
               tokens = cached.tokens
               chars = cached.chars
+              breakdown = cached.breakdown
             } else {
               const serialized = JSON.stringify({
                 messages: event.messages ?? [],
@@ -1074,8 +1089,21 @@ export default Plugin.define({
               })
               tokens = estimateTokens(serialized)
               chars = serialized.length
+              // Breakdown per sumber dari pengukuran yang sama: jumlah
+              // chars per bagian ≈ total (selisih hanya overhead kunci
+              // JSON di objek pembungkus). Token per bagian memakai
+              // estimator yang sama, jadi jumlahnya konsisten.
+              const partOf = (v: unknown): BudgetPart => {
+                const s = JSON.stringify(v)
+                return { chars: s.length, tokens: estimateTokens(s) }
+              }
+              breakdown = {
+                messages: partOf(event.messages ?? []),
+                system: partOf(event.system ?? []),
+                tools: partOf(event.tools ?? {}),
+              }
               if (sessionID) {
-                state.budgetCacheBySession.set(sessionID, { sig, tokens, chars })
+                state.budgetCacheBySession.set(sessionID, { sig, tokens, chars, breakdown })
                 capSessionMap(state.budgetCacheBySession)
               }
             }
@@ -1084,6 +1112,7 @@ export default Plugin.define({
               chars,
               messages: Array.isArray(event.messages) ? event.messages.length : 0,
               at: new Date().toISOString(),
+              breakdown,
             })
             capSessionMap(state.budgetBySession)
             // Peringatan dini ukuran sesi: sekali per sesi saat estimasi

@@ -39,7 +39,7 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 | `memory_recall` | Tarik hanya entri paling relevan untuk query saat ini (skor kata deterministik), lengkap dengan tanda uses terbaca untuk pruning nanti. |
 | `memory_handoff` | Simpan ringkasan akhir sesi terstruktur: goal, done, decisions + alasannya, files, next steps, pitfalls. |
 | `memory_context` | Paket konteks ringkas: handoff terakhir + memori relevan (± estimasi token) — pengganti murah untuk membaca ulang riwayat proyek. |
-| `memory_budget` | Estimasi ukuran konteks sesi ini dari hook context, dibandingkan anggaran `budgetTokens`. |
+| `memory_budget` | Estimasi ukuran konteks sesi ini dari hook context, dibandingkan anggaran `budgetTokens` — termasuk breakdown chars/token per sumber (`messages`/`system`/`tools`, jadi biaya skema tool terlihat tersendiri). |
 | `memory_prune` | Laporkan ingatan usang/duplikat; hapus hanya bila `confirm: true`. Mode `consolidate` mengusulkan merge entri tumpang-tindih ke satu kanonis berjejak asal. |
 | `memory_blocks` | Render blok memori bernama (tag `block:<nama>`) beranggaran 4.000 char; injeksi otomatis hanya bila opsi `blocks: true`. |
 | `memory_storage` | Laporan ukuran DB sesi OpenCode: file/WAL/freelist, sesi tergemuk, compaction per status, orphan — read-only satu panggilan. |
@@ -57,7 +57,7 @@ memory/
 │   ├── index.ts               Registrasi plugin, 11 tool, hook auto on/off + budget, slash command
 │   ├── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
 │   └── context-text.ts        Helper teks pesan hook (salinan kanonis antar-plugin)
-├── test/memory.test.ts        32 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
+├── test/memory.test.ts        33 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

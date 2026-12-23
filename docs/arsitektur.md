@@ -31,7 +31,9 @@ tiga hal pada setiap agent-loop request:
 
 1. **Mengukur konteks**: seluruh `event.messages` diserialisasi,
    diestimasi tokennya (heuristik karakter), dan disimpan per
-   `sessionID` di memori plugin — dibaca `memory_budget`.
+   `sessionID` di memori plugin — dibaca `memory_budget`, yang
+   juga mengekspos breakdown per sumber (`messages`/`system`/
+   `tools`) dari pengukuran yang sama pada cache miss.
    Serialisasi penuh hanya pada cache miss: hasil di-cache per sesi
    berdasarkan sidik jari isi konteks (`budgetSignature`: sampel
    tetap pesan/system + nama/deskripsi tool + total chars, tanpa

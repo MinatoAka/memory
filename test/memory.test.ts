@@ -170,6 +170,36 @@ describe("wiring + auto on/off", () => {
     assert.equal(typeof budget.over_budget, "boolean")
   })
 
+  test("memory_budget: breakdown messages/system/tools konsisten dengan total", async () => {
+    const { hooks, call } = await loadPlugin(tempRoot(), { budgetTokens: 100000 })
+    const ev: any = {
+      sessionID: "sB",
+      tools: { builder_write_file: { description: "deskripsi tool yang panjang ".repeat(30) } },
+      system: [{ text: "instruksi sistem yang cukup panjang untuk diukur. ".repeat(20) }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "tolong lanjutkan pekerjaan sesi sebelumnya dan ingat konteksnya " }] },
+        { role: "assistant", content: [{ type: "text", text: "jawaban panjang sekali ".repeat(80) }] },
+      ],
+    }
+    await hooks.context(ev)
+    const budget = await call("memory_budget", {}, { signal: undefined, sessionID: "sB" })
+    assert.equal(budget.ok, true, JSON.stringify(budget))
+    assert.ok(budget.breakdown, "breakdown harus ada dari pengukuran hook")
+    assert.ok(budget.breakdown.messages.chars > 0)
+    assert.ok(budget.breakdown.system.chars > 0)
+    assert.ok(budget.breakdown.tools.chars > 0, "skema tool ikut terukur sebagai sumber tersendiri")
+    const sumChars = budget.breakdown.messages.chars + budget.breakdown.system.chars + budget.breakdown.tools.chars
+    assert.ok(sumChars <= budget.chars && budget.chars - sumChars < 200, `jumlah bagian ${sumChars} vs total ${budget.chars} (selisih hanya overhead kunci JSON)`)
+    const sumTokens =
+      budget.breakdown.messages.tokens + budget.breakdown.system.tokens + budget.breakdown.tools.tokens
+    // Total menyertakan overhead kunci JSON pembungkus (~38 char ≈ 10 token)
+    // yang tidak masuk bagian mana pun; sisanya selisih pembulatan per bagian.
+    assert.ok(
+      sumTokens <= budget.estimated_tokens && budget.estimated_tokens - sumTokens <= 20,
+      `token bagian ${sumTokens} vs total ${budget.estimated_tokens}`,
+    )
+  })
+
   test("/memory-off lalu /memory-on membalik status sesi", async () => {
     const { hooks, commands, prompts } = await loadPlugin(tempRoot())
     const mk = (text: string) => ({ sessionID: "s9", tools: { memory_recall: {} }, messages: [{ role: "user", content: text }] })

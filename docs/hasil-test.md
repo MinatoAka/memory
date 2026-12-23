@@ -101,3 +101,15 @@ sungguhan.
   `blocks: true` — default mati, nol beban tambahan.
 - Suite: tests 32, suites 8, pass 32, fail 0
   (duration_ms 16307.051921); typecheck bersih.
+
+### v0.10.0 — breakdown memory_budget per sumber (2026-12-23)
+
+- **Baru field `breakdown` di `memory_budget`**: `{messages,
+  system, tools}` masing-masing `{chars, tokens}`, dihitung pada
+  pengukuran hook `context` yang sama dan ikut ter-cache per sesi
+  — biaya skema `tools` kini terlihat sebagai sumber tersendiri,
+  bukan tenggelam dalam total. Jumlah bagian konsisten dengan
+  total (selisih hanya overhead kunci JSON + pembulatan estimator;
+  test mengunci toleransi itu).
+- Suite: tests 33, pass 33, fail 0 (duration_ms 4599.866925);
+  typecheck bersih.
