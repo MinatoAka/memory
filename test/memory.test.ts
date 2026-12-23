@@ -6,7 +6,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import plugin, { budgetSignature, detectMemoryIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { loadEntries, loadEntriesFor, looksLikeSecret, pruneCompactionSummaries, pruneCompactionSummaryText, recallEntries, saveEntries, saveEntriesFor, tokenize } from "../src/memory.ts"
+import { loadEntries, loadEntriesFor, looksLikeSecret, pruneCompactionSummaries, pruneCompactionSummaryText, recallEntries, saveEntries, saveEntriesFor, stemLite, tokenize } from "../src/memory.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "memory-test-"))
@@ -462,6 +462,36 @@ describe("record + recall", () => {
     const strict = recallEntries(entries, "deploy staging server", 5, { minScore: 4, minMatched: 2 })
     assert.ok(strict.some((s: any) => s.entry.key === "deploy-staging"))
     assert.ok(!strict.some((s: any) => s.entry.key === "warna"))
+  })
+
+  test("stemLite: imbuhan Indonesia ternormalisasi konsisten, kata pendek/root -an aman", () => {
+    assert.equal(stemLite("keputusan"), "putus")
+    assert.equal(stemLite("memutuskan"), "putus")
+    assert.equal(stemLite("penyimpanan"), "simpan")
+    assert.equal(stemLite("menyimpan"), "simpan")
+    assert.equal(stemLite("menggunakan"), "guna")
+    assert.equal(stemLite("mendatangi"), "datang")
+    assert.equal(stemLite("pengalaman"), "alam")
+    assert.equal(stemLite("mengalami"), "alam")
+    assert.equal(stemLite("simpan"), "simpan")
+    assert.equal(stemLite("data"), "data")
+  })
+
+  test("recall: hit stem menemukan entri berimbuhan beda, lebih lemah dari hit persis", () => {
+    const entries = [
+      { key: "db-choice", content: "Kami memutuskan memakai Postgres. Penyimpanan memakai JSONB.", tags: [], createdAt: "", updatedAt: "", uses: 0 },
+    ] as any
+    const hits = recallEntries(entries, "keputusan menyimpan database", 5)
+    assert.equal(hits.length, 1, JSON.stringify(hits))
+    assert.ok(hits[0].matchedTokenList.includes("keputusan"))
+    assert.ok(hits[0].matchedTokenList.includes("menyimpan"))
+    // Skor stem murni konten (2 token × +2) tidak boleh menyaingi hit persis di key (+5/token).
+    const exact = recallEntries(
+      [{ key: "keputusan", content: "", tags: [], createdAt: "", updatedAt: "", uses: 0 }] as any,
+      "keputusan",
+      5,
+    )
+    assert.ok(exact[0].score > hits[0].score)
   })
 
   test("auto-recall: query generik tidak menyuntik entri lemah, query spesifik tetap menemukannya", async () => {

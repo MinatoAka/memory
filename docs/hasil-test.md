@@ -113,3 +113,21 @@ sungguhan.
   test mengunci toleransi itu).
 - Suite: tests 33, pass 33, fail 0 (duration_ms 4599.866925);
   typecheck bersih.
+
+### v0.11.0 — stemming-lite untuk kualitas recall (2026-12-24)
+
+- **`stemLite` di `src/memory.ts`**: normalisasi imbuhan Indonesia
+  yang deterministik dan konsisten dua sisi — satu prefix dengan
+  recoding asimilasi nasal (meny→s…, men→t…, mem→p… bila vokal,
+  meng/peng polos) lalu satu suffix (-nya/-kan/-an/-i), hanya kata
+  ≥6 huruf, dengan guard agar root berakhir -an seperti “simpan”
+  tidak terpotong dan circumfix pe-/ke-…-an ikut terpotong.
+  Tujuannya konsistensi pasangan bentuk (keputusan↔memutuskan,
+  penyimpanan↔menyimpan), bukan akar linguistik sempurna.
+- **Scoring**: hit stem dipakai hanya bila hit persis tidak ada
+  untuk token itu — key +3 (vs +5 persis), tag +2 (vs +3), konten
+  +2. Jadi ranking lama tidak berubah kasar, tapi query berimbuhan
+  beda tetap menemukan entri yang tepat. Tidak ada dependensi baru
+  (stemmer penuh seperti Sastrawi sengaja tidak diadopsi).
+- Suite: tests 35, pass 35, fail 0 (duration_ms 10299.342497);
+  typecheck bersih.

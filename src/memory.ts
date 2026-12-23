@@ -166,6 +166,67 @@ export function tokenize(text: string): string[] {
   return [...toks]
 }
 
+/**
+ * Stemming-lite Indonesia yang deterministik: SATU prefix (dengan
+ * recoding asimilasi nasal seperlunya) lalu SATU suffix, hanya untuk
+ * kata ≥6 huruf. Tujuannya bukan akar linguistik yang benar, melainkan
+ * normalisasi yang KONSISTEN di kedua sisi (query dan entri), supaya
+ * "keputusan" ketemu "memutuskan" dan "penyimpanan" ketemu
+ * "menyimpan". Kata pendek/root yang kebetulan berakhiran -an/-kan
+ * dijaga tidak terpotong (guard panjang). Habis ini hit stem hanya
+ * dipakai sebagai sinyal LEBIH LEMAH dari hit persis di scoring.
+ */
+export function stemLite(rawWord: string): string {
+  const w = rawWord.toLowerCase()
+  if (w.length < 6 || !/^[\p{L}]+$/u.test(w)) return w
+  let s = w
+  const vowel = (c: string) => "aiueo".includes(c)
+  const prefixes: Array<[string, (rest: string) => string]> = [
+    ["meng", (r) => r],
+    ["meny", (r) => `s${r}`],
+    ["men", (r) => (vowel(r[0]) ? `t${r}` : r)],
+    ["mem", (r) => (vowel(r[0]) ? `p${r}` : r)],
+    ["peng", (r) => r],
+    ["peny", (r) => `s${r}`],
+    ["pen", (r) => (vowel(r[0]) ? `t${r}` : r)],
+    ["pem", (r) => (vowel(r[0]) ? `p${r}` : r)],
+    ["pel", (r) => r],
+    ["ber", (r) => r],
+    ["ter", (r) => r],
+    ["pe", (r) => r],
+    ["di", (r) => r],
+    ["be", (r) => r],
+    ["ke", (r) => r],
+    ["se", (r) => r],
+  ]
+  let usedPrefix = ""
+  for (const [pre, recode] of prefixes) {
+    if (s.startsWith(pre)) {
+      const cand = recode(s.slice(pre.length))
+      if (cand.length >= 4) {
+        s = cand
+        usedPrefix = pre
+      }
+      break
+    }
+  }
+  // -an pada circumfix pe-…-an / ke-…-an (pengalaman, keputusan) boleh
+  // dipotong meski sisanya pendek; kata akar berakhir -an yang dipotong
+  // prefix nasal biasa (menyimpan -> simpan) TIDAK boleh ikut terpotong.
+  const circumfix = ["pe", "peng", "peny", "pen", "pem", "pel", "ke"].includes(usedPrefix)
+  if (s.length >= 7 && s.endsWith("nya") && s.length - 3 >= 4) s = s.slice(0, -3)
+  else if (s.length >= 7 && s.endsWith("kan") && s.length - 3 >= 4) s = s.slice(0, -3)
+  else if (s.endsWith("an") && ((s.length >= 7 && s.length - 2 >= 5) || (circumfix && s.length >= 6 && s.length - 2 >= 4))) s = s.slice(0, -2)
+  else if (s.endsWith("i") && s.length - 1 >= 4 && (s.length >= 7 || usedPrefix)) s = s.slice(0, -1)
+  return s
+}
+
+function stemSetOf(textLower: string): Set<string> {
+  const out = new Set<string>()
+  for (const w of textLower.match(/[\p{L}\p{N}]+/gu) ?? []) out.add(stemLite(w))
+  return out
+}
+
 export function scoreEntry(entry: MemoryEntry, queryTokens: string[]): number {
   return scoreEntryDetailed(entry, queryTokens).score
 }
@@ -197,14 +258,24 @@ export function scoreEntryDetailed(
   const keyLower = entry.key.toLowerCase()
   const tagsLower = entry.tags.map((t) => t.toLowerCase())
   const contentLower = entry.content.toLowerCase()
+  const keyStems = stemSetOf(keyLower)
+  const tagStems = new Set<string>()
+  for (const t of tagsLower) for (const s of stemSetOf(t)) tagStems.add(s)
+  const contentStems = stemSetOf(contentLower)
   let score = 0
   let matchedTokens = 0
   let strongHit = false
   const matchedTokenList: string[] = []
   for (const tok of queryTokens) {
     let hit = false
+    const stemTok = stemLite(tok)
+    const stemOk = stemTok.length >= 4
     if (keyLower === tok || keyLower.includes(tok)) {
       score += 5
+      hit = true
+      strongHit = true
+    } else if (stemOk && keyStems.has(stemTok)) {
+      score += 3
       hit = true
       strongHit = true
     }
@@ -212,10 +283,19 @@ export function scoreEntryDetailed(
       score += 3
       hit = true
       strongHit = true
+    } else if (stemOk && tagStems.has(stemTok)) {
+      score += 2
+      hit = true
+      strongHit = true
     }
     const hits = contentLower.split(tok).length - 1
     if (hits > 0) {
       score += Math.min(hits, 5)
+      hit = true
+    } else if (stemOk && contentStems.has(stemTok)) {
+      // Hit stem saja (bentuk berimbuhan beda): sinyal nyata tapi
+      // lebih lemah dari kemunculan harfiah — jangan menyaingi hit persis.
+      score += 2
       hit = true
     }
     if (hit) {
