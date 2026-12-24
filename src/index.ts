@@ -128,7 +128,7 @@ export function buildAutoRecallText(root: string, query: string, includeBlocks: 
 }
 
 const MEMORY_INTENT =
-  /\b(memory|memori|recall|remember|ingat|handoff|serah\s+terima|lanjutkan\s+sesi|sesi\s+sebelumnya|session\s+summary|konteks\s+sesi|context\s+pack|storage|penyimpanan|housekeeping|vacuum|opencode\.db|ukuran\s+(db|database))\b/i
+  /\b(memory(?:nya)?|memori(?:nya)?|recall|remember|ingat(?:an|kan)?|handoff|serah\s+terima|lanjutkan\s+sesi|sesi\s+sebelumnya|session\s+summary|konteks\s+sesi|context\s+pack|storage|penyimpanan|housekeeping|vacuum|opencode\.db|ukuran\s+(db|database))\b|\b(simpan|catat|catatkan|save|note|record)\b[^.?\n]{0,60}\b(sesi|memory|memori|ingatan|berikutnya|nanti|session|later|future)\b|\b(jangan\s+lupa|lupakan|don'?t\s+forget)\b[^.?\n]{0,40}\b(ini|memori|memory|ingatan|this|that|it)\b|\bkeep\s+(this|that|it)\s+in\s+mind\b|\bcatat(kan)?\s+(keputusan|hasil|temuan)\b|\b(note|record)\b[^.?\n]{0,40}\b(decision|finding|result|choice)\b/i
 
 export function detectMemoryIntent(text: string): boolean {
   return MEMORY_INTENT.test(text)

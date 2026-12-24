@@ -119,7 +119,16 @@ describe("wiring + auto on/off", () => {
     assert.equal(detectMemoryIntent("ingat keputusan kemarin soal database"), true)
     assert.equal(detectMemoryIntent("recall handoff sesi sebelumnya"), true)
     assert.equal(detectMemoryIntent("lanjutkan sesi kemarin"), true)
+    assert.equal(detectMemoryIntent("simpan ini untuk sesi berikutnya"), true)
+    assert.equal(detectMemoryIntent("catat keputusan ini"), true)
+    assert.equal(detectMemoryIntent("jangan lupa ini ya"), true)
+    assert.equal(detectMemoryIntent("cek ingatan sesi lalu"), true)
     assert.equal(detectMemoryIntent("tambahkan fitur login"), false)
+    assert.equal(detectMemoryIntent("simpan file ini ke disk"), false)
+    assert.equal(detectMemoryIntent("save this for the next session"), true)
+    assert.equal(detectMemoryIntent("don't forget this decision"), true)
+    assert.equal(detectMemoryIntent("keep this in mind"), true)
+    assert.equal(detectMemoryIntent("note this decision"), true)
     assert.equal(
       extractLatestUserText([
         { role: "user", content: [{ type: "text", text: "halo" }] },

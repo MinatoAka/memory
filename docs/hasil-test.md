@@ -147,3 +147,15 @@ sungguhan.
   jatuh ke 4. Test unit mengunci ketiga perilaku itu.
 - Suite: tests 36, pass 36, fail 0 (duration_ms 11799.4201);
   typecheck bersih.
+
+### v0.11.2 — fleksibilitas intent dua bahasa (2026-12-25)
+
+- `MEMORY_INTENT` diperluas: simpan/catat + konteks sesi/nanti/
+  berikutnya (dan save/note/record + session/later/future),
+  `jangan lupa`/`lupakan` dan `don't forget`, `keep this in mind`,
+  `catat keputusan/hasil/temuan`, `note/record … decision/finding`,
+  serta bentuk berimbuhan `ingatan/ingatkan/memorinya`.
+  Negatif terunci tetap bersih: “simpan file ini ke disk” dan
+  “tambahkan fitur login” tidak memicu.
+- Suite: tests 36, pass 36, fail 0 (duration_ms 15160.620776);
+  typecheck bersih.
