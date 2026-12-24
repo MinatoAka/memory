@@ -57,7 +57,7 @@ memory/
 │   ├── index.ts               Registrasi plugin, 11 tool, hook auto on/off + budget, slash command
 │   ├── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
 │   └── context-text.ts        Helper teks pesan hook (salinan kanonis antar-plugin)
-├── test/memory.test.ts        35 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
+├── test/memory.test.ts        36 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

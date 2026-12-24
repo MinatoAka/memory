@@ -6,7 +6,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import plugin, { budgetSignature, detectMemoryIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { loadEntries, loadEntriesFor, looksLikeSecret, pruneCompactionSummaries, pruneCompactionSummaryText, recallEntries, saveEntries, saveEntriesFor, stemLite, tokenize } from "../src/memory.ts"
+import { estimateTokens, loadEntries, loadEntriesFor, looksLikeSecret, pruneCompactionSummaries, pruneCompactionSummaryText, recallEntries, saveEntries, saveEntriesFor, stemLite, tokenize } from "../src/memory.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "memory-test-"))
@@ -492,6 +492,13 @@ describe("record + recall", () => {
       5,
     )
     assert.ok(exact[0].score > hits[0].score)
+  })
+
+  test("estimateTokens: default 4 untuk prosa, divisor 3 untuk JSON ter-serialized, divisor tak valid jatuh ke 4", () => {
+    assert.equal(estimateTokens("a".repeat(400)), 100)
+    assert.equal(estimateTokens("a".repeat(300), 3), 100)
+    assert.equal(estimateTokens("a".repeat(300), 0), 75)
+    assert.equal(estimateTokens(""), 0)
   })
 
   test("auto-recall: query generik tidak menyuntik entri lemah, query spesifik tetap menemukannya", async () => {

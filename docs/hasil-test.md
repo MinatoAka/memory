@@ -131,3 +131,19 @@ sungguhan.
   (stemmer penuh seperti Sastrawi sengaja tidak diadopsi).
 - Suite: tests 35, pass 35, fail 0 (duration_ms 10299.342497);
   typecheck bersih.
+
+### v0.11.1 — kalibrasi estimator token dari DB sesi nyata (2026-12-25)
+
+- **Pengukuran** atas `opencode.db` lokal: pesan teks-polos
+  terkalibrasi 3.83 char/token (median Muse n=43); konten campuran
+  kode/JSON/tool (output+reasoning token vs semua teks/argumen
+  ter-generate) terukur berbobot 3.27 DeepSeek (n=298), 3.50
+  openrouter/free (n=201), 3.00 mai-code-2-flash (n=41), 3.12 hy4
+  (n=10). Rasio campuran Muse (1.98) tidak dipakai: akuntansi
+  reasoning/tool-call-nya mengontaminasi pembilang.
+- **`estimateTokens(text, charsPerToken=4)`** kini berparameter:
+  jalur budget (konteks ter-serialized JSON) memakai divisor 3,
+  jalur pack (prosa memori) tetap default 4. Divisor tak valid
+  jatuh ke 4. Test unit mengunci ketiga perilaku itu.
+- Suite: tests 36, pass 36, fail 0 (duration_ms 11799.4201);
+  typecheck bersih.

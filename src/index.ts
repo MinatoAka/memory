@@ -1087,7 +1087,10 @@ export default Plugin.define({
                 system: event.system ?? [],
                 tools: event.tools ?? {},
               })
-              tokens = estimateTokens(serialized)
+              // Divisor 3 untuk konteks ter-serialized (campuran JSON/kode
+              // terukur 2.0-3.5 char/token di DB sesi nyata; prosa polos
+              // tetap ~3.8 sehingga jalur pack di bawah tetap default 4).
+              tokens = estimateTokens(serialized, 3)
               chars = serialized.length
               // Breakdown per sumber dari pengukuran yang sama: jumlah
               // chars per bagian ≈ total (selisih hanya overhead kunci
@@ -1095,7 +1098,7 @@ export default Plugin.define({
               // estimator yang sama, jadi jumlahnya konsisten.
               const partOf = (v: unknown): BudgetPart => {
                 const s = JSON.stringify(v)
-                return { chars: s.length, tokens: estimateTokens(s) }
+                return { chars: s.length, tokens: estimateTokens(s, 3) }
               }
               breakdown = {
                 messages: partOf(event.messages ?? []),

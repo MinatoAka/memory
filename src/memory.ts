@@ -405,10 +405,11 @@ export function pruneCompactionSummaries(messages: unknown): number {
   return count
 }
 
-export function estimateTokens(text: string): number {
+export function estimateTokens(text: string, charsPerToken = 4): number {
   if (!text) return 0
+  const per = Number.isFinite(charsPerToken) && charsPerToken >= 1 ? charsPerToken : 4
   const cjk = text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g)?.length ?? 0
-  return Math.max(1, cjk + Math.ceil((text.length - cjk) / 4))
+  return Math.max(1, cjk + Math.ceil((text.length - cjk) / per))
 }
 
 // --- konsolidasi DREAM (usulan merge berbasis aturan) ------------------------
