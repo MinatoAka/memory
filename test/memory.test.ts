@@ -354,6 +354,7 @@ describe("wiring + auto on/off", () => {
     assert.equal(first.cached, false)
     assert.match(first.catalog, /builder\.tui_capture \{alpha, beta\} required:\[alpha\] — Capture a TUI screen/)
     assert.match(first.catalog, /deployer\.release/)
+    assert.match(first.catalog, /Catatan hitung:/)
     const second = await call("memory_catalog", { catalogDirs: [d1, d2] })
     assert.equal(second.cached, true)
     assert.equal(second.catalog, first.catalog)

@@ -45,7 +45,7 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 | `memory_storage` | Laporan ukuran DB sesi OpenCode: file/WAL/freelist, sesi tergemuk, compaction per status, orphan — read-only satu panggilan. |
 | `memory_maintenance` | Pemeliharaan DB terkonfirmasi: backup otomatis, prune compaction lama/gagal + orphan, checkpoint + vacuum bila freelist besar, verifikasi integritas. |
 | `memory_db_inspect` | Inspeksi SQLite read-only: skema + rowcount + sampel/query ter-cap dengan EXPLAIN opsional — tidak pernah menulis. |
-| `memory_catalog` | Cheat-sheet signature tool se-ecosystem dari registrasi plugin lokal, ter-cache sampai file berubah — sekali panggil per sesi. |
+| `memory_catalog` | Cheat-sheet signature tool se-ecosystem dari registrasi plugin lokal, ter-cache sampai file berubah — sekali panggil per sesi. Jumlah tools per plugin berasal dari registrasi source dan dicantumkan sebagai catatan metode hitung (schema-audit menghitung registrasi live; angka bisa berbeda tanpa drift). |
 
 ## Struktur
 

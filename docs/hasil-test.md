@@ -159,3 +159,17 @@ sungguhan.
   “tambahkan fitur login” tidak memicu.
 - Suite: tests 36, pass 36, fail 0 (duration_ms 15160.620776);
   typecheck bersih.
+
+## v0.11.3 — catalog mencantumkan metode hitung tools
+
+- Output `memory_catalog` ditutup catatan metode hitung: jumlah tools
+  per plugin berasal dari registrasi `editor.add` di source (termasuk
+  tool yang ter-gate per grup), sedangkan `reviewer_schema_audit`
+  menghitung registrasi live terdaftar. Selisih angka antar-tool
+  karena perbedaan definisi itu, bukan drift versi — kini tertulis
+  di outputnya sendiri agar tak dibandingkan mentah.
+- Assertion catatan hitung ditambahkan ke test catalog yang ada
+  (jumlah test tetap 36).
+
+Suite: tests 36, pass 36, fail 0 (duration_ms 7604.260258);
+typecheck bersih.

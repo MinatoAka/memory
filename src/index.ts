@@ -634,6 +634,7 @@ finally:
     }
     let catalog = allLines.join("\n")
     if (catalog.length > 12000) catalog = catalog.slice(0, 12000) + "\n…[katalog terpotong di 12000 karakter; pakai filter plugins untuk satu plugin]"
+    catalog += "\nCatatan hitung: jumlah tools per plugin di atas berasal dari registrasi editor.add di source (termasuk tool yang ter-gate per grup); reviewer_schema_audit menghitung tools live terdaftar — angka bisa berbeda tanpa ada drift."
     catalogCache = { key: cacheKey, catalog, plugins }
     return jsonResult({ ok: true, cached: false, catalog, plugins })
   }
