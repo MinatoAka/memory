@@ -209,6 +209,10 @@ satu file `src/index.ts` berubah (kunci cache = mtime+ukuran).
 Panggil sekali per sesi alih-alih menemukan ulang signature lewat
 discovery berulang tiap tugas. `plugins` memfilter nama folder
 plugin (koma-separated); `catalogDirs` menimpa daftar direktori.
+Output ditutup catatan metode hitung: angka berasal dari registrasi
+`editor.add` di source (termasuk yang ter-gate), sedangkan
+`reviewer_schema_audit` menghitung registrasi live — selisih angka
+antar-tool adalah perbedaan definisi yang disengaja, bukan drift.
 
 ### `memory_db_inspect` `{dbPath?, table? | query?, explain?, limit?}` → `{ok, schema_sql?, columns, row_count?, rows, truncated}`
 
