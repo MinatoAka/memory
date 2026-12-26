@@ -172,4 +172,16 @@ sungguhan.
   (jumlah test tetap 36).
 
 Suite: tests 36, pass 36, fail 0 (duration_ms 7604.260258);
+
+## v0.12.0 — provenance sumber: entri basi ditandai stale_sources
+
+- `memory_record` menerima `sources` (path relatif proyek): SHA-256
+  isinya direkam pada entri, dan hasil recall menandai
+  `stale_sources` bila file berubah atau hilang sejak direkam —
+  entri basi ditandai secara eksplisit, tidak disembunyikan dan
+  tidak pernah diubah otomatis.
+- Test baru (1): entri dengan sources segar tanpa tanda, lalu
+  berubah menjadi stale_sources setelah file sumber diubah.
+
+Suite: tests 37, suites 8, pass 37, fail 0 (duration_ms 8000.217705); typecheck bersih.
 typecheck bersih.

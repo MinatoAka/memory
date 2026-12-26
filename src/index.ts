@@ -17,6 +17,8 @@ import {
   recallEntries,
   renderMemoryBlocks,
   saveEntriesFor,
+  hashSourceFiles,
+  staleSourcesFor,
   saveHandoff,
   type Handoff,
   type MemoryEntry,
@@ -678,6 +680,13 @@ finally:
     const now = new Date().toISOString()
     const entries = loadEntriesFor(root, scope)
     const existing = entries.find((e) => e.key === key)
+    const sources: string[] = [
+      ...new Set(
+        (Array.isArray(input?.sources) ? (input.sources as unknown[]) : [])
+          .map((s) => str(s).replace(/\\/g, "/").replace(/^\.\//, ""))
+          .filter((s) => s && s.length <= 300),
+      ),
+    ].slice(0, 20)
     const entry: MemoryEntry = {
       key,
       content,
@@ -686,6 +695,7 @@ finally:
       updatedAt: now,
       uses: existing?.uses ?? 0,
       lastUsedAt: existing?.lastUsedAt,
+      ...(sources.length ? { sources, source_hashes: hashSourceFiles(root, sources) } : {}),
     }
     const next = existing ? entries.map((e) => (e.key === key ? entry : e)) : [...entries, entry]
     try {
@@ -728,14 +738,19 @@ finally:
     return jsonResult({
       ok: true,
       total: merged.length,
-      results: scored.map((s) => ({
-        key: s.entry.key,
-        scope: merged.find((m) => m.entry.key === s.entry.key)?.scope ?? "project",
-        tags: s.entry.tags,
-        score: s.score,
-        updated_at: s.entry.updatedAt,
-        content: truncate(s.entry.content, 400),
-      })),
+      results: scored.map((s) => {
+        const stale = staleSourcesFor(s.entry, root)
+        return {
+          key: s.entry.key,
+          scope: merged.find((m) => m.entry.key === s.entry.key)?.scope ?? "project",
+          tags: s.entry.tags,
+          ...(s.entry.sources?.length ? { sources: s.entry.sources } : {}),
+          ...(stale.length ? { stale_sources: stale } : {}),
+          score: s.score,
+          updated_at: s.entry.updatedAt,
+          content: truncate(s.entry.content, 400),
+        }
+      }),
     })
   }
 
@@ -1218,6 +1233,7 @@ export default Plugin.define({
             content: { type: "string", description: "The knowledge, max 2000 chars" },
             tags: { type: "array", items: { type: "string" } },
             scope: { type: "string", enum: ["project", "global"], description: "project (default, in this repo) or global (shared across projects)" },
+            sources: { type: "array", items: { type: "string" }, description: "Project-relative source files this knowledge depends on; SHA-256 recorded now and stale_sources flagged on recall when they change" },
           },
           required: ["key", "content"],
           additionalProperties: false,

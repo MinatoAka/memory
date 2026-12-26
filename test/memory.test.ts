@@ -277,6 +277,22 @@ describe("wiring + auto on/off", () => {
     assert.equal(closing.length, 1)
   })
 
+  test("provenance: entri dengan sources ditandai stale_sources setelah file sumber berubah", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "sumber.txt"), "versi satu keputusan arsitektur database\n")
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "arsitektur-db", content: "Keputusan arsitektur database memakai Postgres untuk metadata.", sources: ["sumber.txt"] })
+    const fresh = await call("memory_recall", { query: "arsitektur database" })
+    const freshHit = fresh.results.find((r: any) => r.key === "arsitektur-db")
+    assert.ok(freshHit, JSON.stringify(fresh))
+    assert.equal(freshHit.stale_sources, undefined)
+
+    fs.writeFileSync(path.join(root, "sumber.txt"), "versi dua keputusan arsitektur database berubah total\n")
+    const stale = await call("memory_recall", { query: "arsitektur database" })
+    const staleHit = stale.results.find((r: any) => r.key === "arsitektur-db")
+    assert.deepEqual(staleHit?.stale_sources, ["sumber.txt"], JSON.stringify(staleHit))
+  })
+
   test("prune ringkasan compaction: hanya teks ## Objective panjang yang dipangkas", () => {
     const longSummary = "## Objective\n- lagu lama\n" + "detail keputusan dan file usang\n".repeat(400)
     const pruned = pruneCompactionSummaryText(longSummary)

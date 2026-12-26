@@ -57,7 +57,7 @@ sedang disusun. Matikan dengan `"pruneSummary": false`.
 
 ## Tool
 
-### `memory_record` `{key, content, tags?, scope?}` → `{ok, key, scope, replaced, total}`
+### `memory_record` `{key, content, tags?, scope?, sources?}` → `{ok, key, scope, replaced, total}`
 
 `scope` adalah `project` (default, bank `.agent-memory/` proyek ini)
 atau `global` (bank bersama di `~/.config/opencode/memory/`, berlaku
@@ -73,7 +73,11 @@ Konten yang terlihat seperti kredensial (private key, token API,
 assignment `password=`/`api_key=` ber-quote, URL berkredensial)
 **ditolak tanpa menyimpan apa pun** dan nilainya tidak pernah ikut
 ke pesan error. Tersimpan di `.agent-memory/memories.jsonl`
-(scope `project`) atau bank global (scope `global`).
+(scope `project`) atau bank global (scope `global`). `sources` (path relatif proyek)
+mencatat file dasar pengetahuan itu: SHA-256 isinya direkam saat
+penyimpanan, dan hasil recall menandai `stale_sources` bila file
+berubah atau hilang sejak direkam — entri basi ditandai, bukan
+disembunyikan.
 
 ### `memory_recall` `{query, limit?, scope?}` → `{ok, total, results:[{key,scope,tags,score,updated_at,content}]}`
 

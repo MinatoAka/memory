@@ -35,7 +35,7 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 
 | Tool | Fungsi singkat |
 |---|---|
-| `memory_record` | Simpan satu pengetahuan awet per slug kunci (keputusan, konvensi, gotcha) — konten yang terlihat seperti kredensial ditolak, tidak pernah disimpan. Scope `project` (default) atau `global` (lintas proyek). |
+| `memory_record` | Simpan satu pengetahuan awet per slug kunci (keputusan, konvensi, gotcha) — konten yang terlihat seperti kredensial ditolak, tidak pernah disimpan. Scope `project` (default) atau `global` (lintas proyek); `sources` ber-hash SHA-256 dan berubah → `stale_sources`. |
 | `memory_recall` | Tarik hanya entri paling relevan untuk query saat ini (skor kata deterministik + stemming-lite imbuhan Indonesia, mis. “keputusan” ↔ “memutuskan”; hit stem lebih lemah dari hit persis), lengkap dengan tanda uses terbaca untuk pruning nanti. |
 | `memory_handoff` | Simpan ringkasan akhir sesi terstruktur: goal, done, decisions + alasannya, files, next steps, pitfalls. |
 | `memory_context` | Paket konteks ringkas: handoff terakhir + memori relevan (± estimasi token) — pengganti murah untuk membaca ulang riwayat proyek. |
@@ -57,7 +57,7 @@ memory/
 │   ├── index.ts               Registrasi plugin, 11 tool, hook auto on/off + budget, slash command
 │   ├── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
 │   └── context-text.ts        Helper teks pesan hook (salinan kanonis antar-plugin)
-├── test/memory.test.ts        36 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
+├── test/memory.test.ts        37 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

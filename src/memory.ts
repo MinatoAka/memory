@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -15,6 +16,10 @@ export interface MemoryEntry {
   updatedAt: string
   uses: number
   lastUsedAt?: string
+  /** File sumber relatif proyek yang menjadi dasar entri ini (provenance). */
+  sources?: string[]
+  /** SHA-256 isi sumber saat direkam, per path sumber. */
+  source_hashes?: Record<string, string>
 }
 
 export interface Handoff {
@@ -65,6 +70,15 @@ function loadEntriesFromDir(dir: string): MemoryEntry[] {
             updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
             uses: typeof parsed.uses === "number" ? parsed.uses : 0,
             lastUsedAt: typeof parsed.lastUsedAt === "string" ? parsed.lastUsedAt : undefined,
+            sources: Array.isArray(parsed.sources)
+              ? parsed.sources.filter((s: unknown) => typeof s === "string").slice(0, 20)
+              : undefined,
+            source_hashes:
+              parsed.source_hashes && typeof parsed.source_hashes === "object" && !Array.isArray(parsed.source_hashes)
+                ? (Object.fromEntries(
+                    Object.entries(parsed.source_hashes).filter(([k, v]) => typeof k === "string" && typeof v === "string"),
+                  ) as Record<string, string>)
+                : undefined,
           })
         }
       } catch {
@@ -83,6 +97,44 @@ export function loadEntries(root: string): MemoryEntry[] {
 
 export function loadEntriesFor(root: string, scope: MemoryScope): MemoryEntry[] {
   return loadEntriesFromDir(storeDirFor(root, scope))
+}
+
+const SOURCE_HASH_MAX_BYTES = 1_000_000
+
+function hashSourceFile(rootAbs: string, rel: string): string | undefined {
+  const abs = path.resolve(rootAbs, rel)
+  if (abs !== rootAbs && !abs.startsWith(rootAbs + path.sep)) return undefined
+  try {
+    const buf = fs.readFileSync(abs)
+    if (buf.length > SOURCE_HASH_MAX_BYTES) return undefined
+    return crypto.createHash("sha256").update(buf).digest("hex")
+  } catch {
+    return undefined
+  }
+}
+
+/** SHA-256 tiap sumber yang bisa dibaca (di dalam root, maks 1MB) untuk provenance. */
+export function hashSourceFiles(root: string, sources: string[]): Record<string, string> {
+  const rootAbs = path.resolve(root)
+  const out: Record<string, string> = {}
+  for (const rel of sources.slice(0, 20)) {
+    const h = hashSourceFile(rootAbs, rel)
+    if (h) out[rel] = h
+  }
+  return out
+}
+
+/** Sumber yang hash-nya berubah (atau hilang) sejak direkam — ditandai basi, bukan disembunyikan. */
+export function staleSourcesFor(entry: MemoryEntry, root: string): string[] {
+  if (!entry.sources?.length || !entry.source_hashes) return []
+  const rootAbs = path.resolve(root)
+  const stale: string[] = []
+  for (const rel of entry.sources) {
+    const recorded = entry.source_hashes[rel]
+    if (!recorded) continue
+    if (hashSourceFile(rootAbs, rel) !== recorded) stale.push(rel)
+  }
+  return stale
 }
 
 function saveEntriesToDir(dir: string, entries: MemoryEntry[]): void {
