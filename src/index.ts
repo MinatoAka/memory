@@ -19,6 +19,7 @@ import {
   saveEntriesFor,
   hashSourceFiles,
   staleSourcesFor,
+  contentHashOf,
   saveHandoff,
   type Handoff,
   type MemoryEntry,
@@ -695,6 +696,7 @@ finally:
       updatedAt: now,
       uses: existing?.uses ?? 0,
       lastUsedAt: existing?.lastUsedAt,
+      content_hash: contentHashOf(content),
       ...(sources.length ? { sources, source_hashes: hashSourceFiles(root, sources) } : {}),
     }
     const next = existing ? entries.map((e) => (e.key === key ? entry : e)) : [...entries, entry]
@@ -927,13 +929,13 @@ finally:
           keys.add(e.key)
         }
       }
-      const byContent = new Map<string, MemoryEntry[]>()
+      const byHash = new Map<string, MemoryEntry[]>()
       for (const e of entries) {
-        const norm = e.content.trim().toLowerCase()
-        if (!byContent.has(norm)) byContent.set(norm, [])
-        byContent.get(norm)!.push(e)
+        const h = e.content_hash ?? contentHashOf(e.content)
+        if (!byHash.has(h)) byHash.set(h, [])
+        byHash.get(h)!.push(e)
       }
-      for (const group of byContent.values()) {
+      for (const group of byHash.values()) {
         if (group.length < 2) continue
         const sorted = [...group].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
         const [keep, ...dupes] = sorted

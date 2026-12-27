@@ -184,4 +184,19 @@ Suite: tests 36, pass 36, fail 0 (duration_ms 7604.260258);
   berubah menjadi stale_sources setelah file sumber diubah.
 
 Suite: tests 37, suites 8, pass 37, fail 0 (duration_ms 8000.217705); typecheck bersih.
+
+## v0.13.0 — content_hash: dedupe persis prune berbasis hash konten
+
+- Setiap entri kini membawa `content_hash` SHA-256 atas konten
+  ternormalisasi (trim + lowercase), dihitung saat record dan
+  di-backfill saat dimuat untuk entri lama; slug tetap kunci utama
+  dan perilaku recall tidak berubah.
+- Dedupe prune kini mengelompokkan berdasarkan hash itu, dan
+  pemeriksaan duplikat persis pada konsolidasi memakai helper yang
+  sama — semantik pengelompokan identik dengan normalisasi lama.
+- Test prune diperluas: fixture tanpa field hash ter-backfill saat
+  dimuat, varian whitespace/kapital konten sama terdeteksi sebagai
+  duplikat, dan tepat satu salinan selamat setelah confirm.
+
+Suite: tests 37, suites 8, pass 37, fail 0 (duration_ms 9706.606611); typecheck bersih.
 typecheck bersih.

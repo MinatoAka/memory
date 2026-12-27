@@ -602,7 +602,13 @@ describe("prune", () => {
       { key: "baru", content: "pengetahuan segar yang masih relevan dipakai", tags: [], createdAt: now, updatedAt: now, uses: 2, lastUsedAt: now },
       { key: "dupe-a", content: "isi yang sama persis untuk pengujian prune", tags: [], createdAt: now, updatedAt: now, uses: 0 },
       { key: "dupe-b", content: "isi yang sama persis untuk pengujian prune", tags: [], createdAt: now, updatedAt: now, uses: 0 },
+      { key: "dupe-c", content: "  ISI YANG SAMA PERSIS UNTUK PENGUJIAN PRUNE  ", tags: [], createdAt: now, updatedAt: now, uses: 0 },
     ])
+    const loaded = loadEntries(root)
+    assert.ok(
+      loaded.every((e) => typeof e.content_hash === "string" && e.content_hash.length === 64),
+      JSON.stringify(loaded.map((e) => e.content_hash)),
+    )
     const { call } = await loadPlugin(root)
     const report = await call("memory_prune", { maxAgeDays: 90 })
     assert.equal(report.ok, true)
@@ -610,6 +616,7 @@ describe("prune", () => {
     const keys = report.candidates.map((c: any) => c.key)
     assert.ok(keys.includes("lama"))
     assert.ok(keys.includes("dupe-a") || keys.includes("dupe-b"))
+    assert.ok(keys.includes("dupe-c"), JSON.stringify(keys))
 
     const done = await call("memory_prune", { maxAgeDays: 90, confirm: true })
     assert.equal(done.ok, true)
@@ -617,6 +624,7 @@ describe("prune", () => {
     const remaining = loadEntries(root).map((e) => e.key)
     assert.ok(remaining.includes("baru"))
     assert.ok(!remaining.includes("lama"))
+    assert.equal(remaining.filter((k) => k.startsWith("dupe-")).length, 1)
   })
 })
 

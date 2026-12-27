@@ -40,7 +40,7 @@ selalu tampil di proyek tertentu; `enabled: false` mematikannya total.
 | `memory_handoff` | Simpan ringkasan akhir sesi terstruktur: goal, done, decisions + alasannya, files, next steps, pitfalls. |
 | `memory_context` | Paket konteks ringkas: handoff terakhir + memori relevan (± estimasi token) — pengganti murah untuk membaca ulang riwayat proyek. |
 | `memory_budget` | Estimasi ukuran konteks sesi ini dari hook context, dibandingkan anggaran `budgetTokens` — termasuk breakdown chars/token per sumber (`messages`/`system`/`tools`, jadi biaya skema tool terlihat tersendiri). |
-| `memory_prune` | Laporkan ingatan usang/duplikat; hapus hanya bila `confirm: true`. Mode `consolidate` mengusulkan merge entri tumpang-tindih ke satu kanonis berjejak asal. |
+| `memory_prune` | Laporkan ingatan usang/duplikat; hapus hanya bila `confirm: true`. Mode `consolidate` mengusulkan merge entri tumpang-tindih ke satu kanonis berjejak asal; duplikat persis dideteksi via `content_hash` SHA-256 per entri. |
 | `memory_blocks` | Render blok memori bernama (tag `block:<nama>`) beranggaran 4.000 char; injeksi otomatis hanya bila opsi `blocks: true`. |
 | `memory_storage` | Laporan ukuran DB sesi OpenCode: file/WAL/freelist, sesi tergemuk, compaction per status, orphan — read-only satu panggilan. |
 | `memory_maintenance` | Pemeliharaan DB terkonfirmasi: backup otomatis, prune compaction lama/gagal + orphan, checkpoint + vacuum bila freelist besar, verifikasi integritas. |

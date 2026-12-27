@@ -134,7 +134,10 @@ Belum ada pengukuran untuk sesi ini → `ok:false` dengan penjelasan.
 Melaporkan kandidat pembersihan tanpa menghapus apa pun:
 entri yang tidak dipakai/diperbarui lebih lama dari ambang hari
 (default 90) dan entri duplikat konten (yang dipertahankan adalah
-yang paling baru diperbarui). `scope` memilih banknya (`project`
+yang paling baru diperbarui). Duplikat persis dideteksi lewat
+`content_hash` SHA-256 atas konten ternormalisasi (trim + lowercase)
+yang direkam per entri; entri lama tanpa field ini dihitung saat
+dimuat. `scope` memilih banknya (`project`
 default / `global` / `all`); kandidat selalu disertai field
 `scope`-nya masing-masing. Dengan `confirm: true`, tepat
 kandidat itulah yang dihapus dari banknya dan sisanya ditulis ulang.

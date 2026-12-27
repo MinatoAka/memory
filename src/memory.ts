@@ -20,6 +20,8 @@ export interface MemoryEntry {
   sources?: string[]
   /** SHA-256 isi sumber saat direkam, per path sumber. */
   source_hashes?: Record<string, string>
+  /** SHA-256 konten ternormalisasi (trim + lowercase) — kunci dedupe persis di prune. */
+  content_hash?: string
 }
 
 export interface Handoff {
@@ -30,6 +32,15 @@ export interface Handoff {
   next: string[]
   pitfalls: string[]
   savedAt: string
+}
+
+/** Hash konten ternormalisasi (trim + lowercase) — kunci dedupe persis prune. */
+export function contentHashOf(content: string): string {
+  return crypto.createHash("sha256").update(content.trim().toLowerCase()).digest("hex")
+}
+
+function sameContentHash(a: MemoryEntry, b: MemoryEntry): boolean {
+  return (a.content_hash ?? contentHashOf(a.content)) === (b.content_hash ?? contentHashOf(b.content))
 }
 
 const DIR = ".agent-memory"
@@ -79,6 +90,8 @@ function loadEntriesFromDir(dir: string): MemoryEntry[] {
                     Object.entries(parsed.source_hashes).filter(([k, v]) => typeof k === "string" && typeof v === "string"),
                   ) as Record<string, string>)
                 : undefined,
+            content_hash:
+              typeof parsed.content_hash === "string" && parsed.content_hash ? parsed.content_hash : contentHashOf(parsed.content),
           })
         }
       } catch {
@@ -507,7 +520,7 @@ export function proposeConsolidations(entries: MemoryEntry[]): ConsolidationProp
       const shared = [...tokenSets[i]].filter((t) => tokenSets[j].has(t))
       if (shared.length < 2) continue
       // Duplikat konten persis sudah ditangani prune lama; jangan dobel.
-      if (entries[i].content.trim().toLowerCase() === entries[j].content.trim().toLowerCase()) continue
+      if (sameContentHash(entries[i], entries[j])) continue
       union(i, j)
       const rootIdx = find(i)
       if (!sharedByRoot.has(rootIdx)) sharedByRoot.set(rootIdx, new Set())
@@ -554,17 +567,11 @@ export function applyConsolidation(entries: MemoryEntry[], proposal: Consolidati
   const nowIso = new Date().toISOString()
   return entries
     .filter((e) => !drop.has(e.key))
-    .map((e) =>
-      e.key === proposal.keep
-        ? {
-            ...e,
-            content: e.content.includes("[digabung dari:") ? e.content : e.content + provenanceLine,
-            uses: totalUses,
-            updatedAt: nowIso,
-            lastUsedAt: nowIso,
-          }
-        : e,
-    )
+    .map((e) => {
+      if (e.key !== proposal.keep) return e
+      const content = e.content.includes("[digabung dari:") ? e.content : e.content + provenanceLine
+      return { ...e, content, content_hash: contentHashOf(content), uses: totalUses, updatedAt: nowIso, lastUsedAt: nowIso }
+    })
 }
 
 // --- mirror Markdown (human-readable, turunan dari JSONL) -------------------
