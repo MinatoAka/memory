@@ -39,6 +39,10 @@ export interface MemoryOptions {
   autoRecall: boolean
   /** Pangkas ringkasan compaction panjang di context hook (detail awet hidup di memory). */
   pruneSummary: boolean
+  /** Suntikkan instruksi preservasi ke request compaction bawaan lewat hook compaction v2 (fail-open, multi-shape). */
+  compactPreserve: boolean
+  /** Pin pesan user pertama sesi (ditangkap sebelum compaction) dan suntikkan ulang verbatim setelah compaction terdeteksi. */
+  pinFirstUser: boolean
   /** Persen budgetTokens tempat peringatan ukuran sesi disuntikkan sekali per sesi (0 = mati). */
   sizeWarnPct: number
   /** Memory blocks bernama yang selalu di-inject bersama auto-recall (default mati = nol beban tambahan). */
@@ -58,12 +62,87 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Memory
     autoCompact: o.autoCompact === true,
     autoRecall: o.autoRecall !== false,
     pruneSummary: o.pruneSummary !== false,
+    compactPreserve: o.compactPreserve !== false,
+    pinFirstUser: o.pinFirstUser !== false,
     sizeWarnPct:
       typeof o.sizeWarnPct === "number" && Number.isFinite(o.sizeWarnPct) && o.sizeWarnPct >= 0 && o.sizeWarnPct <= 100
         ? Math.round(o.sizeWarnPct)
         : 75,
     blocks: o.blocks === true,
   }
+}
+
+/** Batas panjang pin pesan user pertama yang disuntikkan ulang lintas compaction. */
+export const PIN_FIRST_USER_MAX_CHARS = 800
+
+const PIN_MARKER = "[memory:pinned-first-user]"
+const COMPACT_PRESERVE_MARKER = "[memory:preserve-requirements]"
+
+const COMPACT_PRESERVE_TEXT = `${COMPACT_PRESERVE_MARKER} Preservation requirements for this compaction summary: keep the user's original instructions, constraints, and decisions verbatim where wording matters; keep exact file paths, names/keys, numbers, dates, and commitments; distinguish done vs planned vs uncertain; never invent facts or completions. Be as concise as possible while preserving the above — prefer a structured, shorter summary over a long narrative.`
+
+function collectTextLocal(value: unknown, depth = 0): string {
+  if (depth > 4 || value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) return value.map((v) => collectTextLocal(v, depth + 1)).filter(Boolean).join("\n")
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>
+    if (typeof o.text === "string" && (o.type === "text" || o.type === "input_text" || o.type === undefined)) {
+      return o.text
+    }
+    return [o.content, o.parts, o.text].map((v) => collectTextLocal(v, depth + 1)).filter(Boolean).join("\n")
+  }
+  return ""
+}
+
+/** Teks pesan user pertama yang substantif (≥20 char), dipotong ke batas pin. Lokal untuk memory (bukan file kanonis context-text). */
+export function extractFirstUserText(messages: unknown): string {
+  if (!Array.isArray(messages)) return ""
+  for (const msg of messages as Array<Record<string, unknown> | undefined>) {
+    if (!msg || msg.role !== "user") continue
+    const text = collectTextLocal(msg.content ?? msg.parts ?? msg.text).trim()
+    if (text.length < 20) continue
+    return text.length > PIN_FIRST_USER_MAX_CHARS ? `${text.slice(0, PIN_FIRST_USER_MAX_CHARS)} […dipin terpotong]` : text
+  }
+  return ""
+}
+
+/** Deteksi jejak compaction pada messages: string ringkasan berawalan "## Objective" (marker sama dengan pruneCompactionSummaries). */
+export function hasCompactionSummary(messages: unknown, depth = 0): boolean {
+  if (depth > 6 || messages === null || messages === undefined) return false
+  if (typeof messages === "string") return messages.trimStart().startsWith("## Objective")
+  if (Array.isArray(messages)) return messages.some((v) => hasCompactionSummary(v, depth + 1))
+  if (typeof messages === "object") {
+    return Object.values(messages as Record<string, unknown>).some((v) => hasCompactionSummary(v, depth + 1))
+  }
+  return false
+}
+
+/**
+ * Sisipkan instruksi preservasi ke system prompt request compaction
+ * bawaan. Bentuk event hook compaction tidak terdeklarasi di SDK
+ * terpasang, jadi pencarian multi-shape yang defensif: array system di
+ * event/request/options, atau string system. Idempoten via marker.
+ * Mengembalikan true bila benar-benar menyisipkan.
+ */
+export function augmentCompactionSystem(event: any): boolean {
+  const arrays: unknown[] = []
+  if (Array.isArray(event?.system)) arrays.push(event.system)
+  if (Array.isArray(event?.request?.system)) arrays.push(event.request.system)
+  if (Array.isArray(event?.options?.system)) arrays.push(event.options.system)
+  for (const arr of arrays as Array<Record<string, unknown>[]>) {
+    if (arr.some((i) => typeof i?.text === "string" && i.text.includes(COMPACT_PRESERVE_MARKER))) return false
+    arr.push({ type: "text", text: COMPACT_PRESERVE_TEXT })
+    return true
+  }
+  if (typeof event?.system === "string" && !event.system.includes(COMPACT_PRESERVE_MARKER)) {
+    event.system += `\n\n${COMPACT_PRESERVE_TEXT}`
+    return true
+  }
+  if (typeof event?.request?.system === "string" && !event.request.system.includes(COMPACT_PRESERVE_MARKER)) {
+    event.request.system += `\n\n${COMPACT_PRESERVE_TEXT}`
+    return true
+  }
+  return false
 }
 
 /** Susun teks auto-recall awal sesi dari handoff + recall relevan (dibatasi ukuran). */
@@ -250,6 +329,7 @@ interface State {
   compactRequestedAt: Map<string, number>
   recalledSessions: Set<string>
   sizeWarnedSessions: Set<string>
+  pinnedFirstUser: Map<string, string>
   storage?: {
     get?: (key: string) => Promise<unknown>
     set?: (key: string, value: unknown) => Promise<unknown>
@@ -994,6 +1074,7 @@ export default Plugin.define({
       compactRequestedAt: new Map(),
       recalledSessions: new Set(),
       sizeWarnedSessions: new Set(),
+      pinnedFirstUser: new Map(),
       storage: (ctx as any).storage,
     }
 
@@ -1048,6 +1129,35 @@ export default Plugin.define({
           if (options.pruneSummary) {
             try {
               pruneCompactionSummaries(event.messages)
+            } catch {}
+          }
+
+          // Pin pesan user pertama: ditangkap sebelum compaction (messages
+          // masih memuatnya), lalu disuntik ulang verbatim ke system setelah
+          // jejak ringkasan compaction terdeteksi — retensi deterministik
+          // yang tidak bergantung ingatan summarizer.
+          if (options.pinFirstUser && sessionID) {
+            try {
+              if (!state.pinnedFirstUser.has(sessionID)) {
+                const first = extractFirstUserText(event.messages)
+                if (first) {
+                  state.pinnedFirstUser.set(sessionID, first)
+                  capSessionMap(state.pinnedFirstUser as Map<string, unknown>)
+                }
+              }
+              const pin = state.pinnedFirstUser.get(sessionID)
+              if (pin && Array.isArray(event.system) && hasCompactionSummary(event.messages)) {
+                const head = pin.slice(0, 60)
+                const already = event.system.some(
+                  (s: any) => typeof s?.text === "string" && (s.text.includes(PIN_MARKER) || s.text.includes(head)),
+                )
+                if (!already) {
+                  event.system.push({
+                    type: "text",
+                    text: `${PIN_MARKER} Instruksi pertama pengguna sesi ini (verbatim, dipertahankan lintas compaction):\n${pin}`,
+                  })
+                }
+              }
             } catch {}
           }
 
@@ -1176,6 +1286,11 @@ export default Plugin.define({
     try {
       if (typeof ctx.session?.hook === "function") {
         await ctx.session.hook("compaction", async (event: any) => {
+          if (options.compactPreserve) {
+            try {
+              augmentCompactionSystem(event)
+            } catch {}
+          }
           state.recalledSessions.delete(String(event.sessionID ?? ""))
           state.sizeWarnedSessions.delete(String(event.sessionID ?? ""))
           state.budgetCacheBySession.delete(String(event.sessionID ?? ""))

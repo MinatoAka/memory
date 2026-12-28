@@ -10,7 +10,7 @@
 
 > **English summary:** Memory tools for OpenCode: selective project memory
 > (record/recall), structured session handoffs, compact context packs, a
-> context-size budget guard, and compaction pruning — tools stay hidden
+> context-size budget guard, compaction pruning and preservation (compaction-prompt augmentation + pinned first user message across compactions) — tools stay hidden
 > (zero schema cost) until memory intent is detected. Full documentation
 > below is in Bahasa Indonesia.
 
@@ -57,7 +57,7 @@ memory/
 │   ├── index.ts               Registrasi plugin, 11 tool, hook auto on/off + budget, slash command
 │   ├── memory.ts              Store .agent-memory/, deteksi secret, skor recall, estimasi token
 │   └── context-text.ts        Helper teks pesan hook (salinan kanonis antar-plugin)
-├── test/memory.test.ts        37 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
+├── test/memory.test.ts        40 test (pure logic + wiring + hook + bank bahan asli + auto-recall + scope global + secret guard + prune compaction + storage/db-inspect fixture + catalog/warning + cache budget + decay/konsolidasi/mirror/blocks)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

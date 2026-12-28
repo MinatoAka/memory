@@ -55,6 +55,27 @@ limit saat compaction berikutnya. Record compaction di database
 sesi tidak disentuh; pemangkasan hanya terjadi di request yang
 sedang disusun. Matikan dengan `"pruneSummary": false`.
 
+### Preservasi lintas compaction: augment + pin (default aktif)
+
+Dua hook tambahan memakai permukaan compaction v2
+(`ctx.session.hook`):
+
+- **`compactPreserve`** (default `true`): hook `compaction`
+  menyisipkan instruksi preservasi ke system prompt request
+  summarizer bawaan — pertahankan instruksi/keputusan user
+  verbatim seperlunya, path/nama/angka persis, bedakan selesai vs
+  rencana vs belum pasti, jangan mengarang; sekaligus ringkas.
+  Summarizer tetap milik server; bentuk event ditangani defensif
+  multi-shape dan kegagalan apa pun diabaikan (fail-open).
+  Matikan dengan `"compactPreserve": false`.
+- **`pinFirstUser`** (default `true`): pesan user pertama yang
+  substantif ditangkap dari context hook sebelum compaction, lalu
+  disuntik ulang verbatim ke system prompt setiap request sesudah
+  jejak ringkasan compaction terdeteksi (maks 800 char; yang
+  terpotong ditandai). Ini retensi deterministik yang tidak
+  bergantung ingatan summarizer. Duplikat dicegah bila isi pin
+  sudah ada di system. Matikan dengan `"pinFirstUser": false`.
+
 ## Tool
 
 ### `memory_record` `{key, content, tags?, scope?, sources?}` → `{ok, key, scope, replaced, total}`
@@ -268,6 +289,8 @@ sampai mode memori aktif (lihat Mode on/off di atas).
 | `autoCompact` | `false` | `true` = hook meminta compaction sesi saat estimasi melewati `budgetTokens` (maks. sekali semenit per sesi) — default mati karena compaction adalah aksi sesi yang besar |
 | `autoRecall` | `true` | `false` = tidak ada suntikan handoff/memori otomatis di awal sesi (tool-nya tetap bisa dipanggil manual) |
 | `pruneSummary` | `true` | `false` = ringkasan compaction diteruskan apa adanya; default `true` memangkasnya di context hook (detail awet ada di memory) |
+| `compactPreserve` | `true` | `false` = hook `compaction` tidak menyisipkan instruksi preservasi ke request summarizer bawaan |
+| `pinFirstUser` | `true` | `false` = pesan user pertama sesi tidak disuntik ulang verbatim setelah compaction |
 | `sizeWarnPct` | `75` | Persen `budgetTokens` tempat peringatan ukuran sesi disuntikkan sekali per sesi (anjuran handoff + sesi baru/compaction manual sebelum histori menumpuk); `0` = mati. Direset tiap compaction. |
 
 Atau pakai installer (folder plugins global terdeteksi otomatis):

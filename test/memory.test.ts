@@ -179,6 +179,77 @@ describe("wiring + auto on/off", () => {
     assert.equal(typeof budget.over_budget, "boolean")
   })
 
+  test("compaction hook: augment system preservasi (idempoten, bentuk request)", async () => {
+    const { hooks } = await loadPlugin(tempRoot())
+    const ev: any = { sessionID: "sC1", system: [{ type: "text", text: "prompt compaction bawaan" }] }
+    await hooks.compaction(ev)
+    assert.equal(ev.system.length, 2)
+    assert.match(ev.system[1].text, /preserve-requirements/)
+    await hooks.compaction(ev)
+    assert.equal(ev.system.length, 2)
+    const ev2: any = { sessionID: "sC2", request: { system: [{ type: "text", text: "bawaan" }] } }
+    await hooks.compaction(ev2)
+    assert.equal(ev2.request.system.length, 2)
+    assert.match(ev2.request.system[1].text, /Preservation requirements/)
+  })
+
+  test("pinFirstUser: pesan pertama ditangkap sebelum compaction, disuntik ulang sesudahnya tanpa duplikat", async () => {
+    const { hooks } = await loadPlugin(tempRoot())
+    const firstText = "Tolong kerjakan migrasi database produksi minggu ini tanpa downtime sama sekali"
+    const pre: any = {
+      sessionID: "sP1",
+      tools: {},
+      system: [],
+      messages: [
+        { role: "user", content: [{ type: "text", text: firstText }] },
+        { role: "assistant", content: [{ type: "text", text: "siap" }] },
+      ],
+    }
+    await hooks.context(pre)
+    assert.equal(pre.system.some((s: any) => typeof s?.text === "string" && s.text.includes(firstText)), false)
+
+    const post: any = {
+      sessionID: "sP1",
+      tools: {},
+      system: [],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "## Objective\nringkasan compaction sesi" }] },
+        { role: "user", content: [{ type: "text", text: "lanjutkan" }] },
+      ],
+    }
+    await hooks.context(post)
+    const pinned = post.system.filter((s: any) => typeof s?.text === "string" && s.text.includes(firstText))
+    assert.equal(pinned.length, 1, JSON.stringify(post.system))
+
+    // Duplikat dicegah bila isi pin sudah ada di system.
+    const post2: any = {
+      sessionID: "sP1",
+      tools: {},
+      system: [{ type: "text", text: firstText }],
+      messages: post.messages,
+    }
+    await hooks.context(post2)
+    assert.equal(post2.system.length, 1)
+  })
+
+  test("compactPreserve+pinFirstUser mati via opsi: keduanya no-op", async () => {
+    const { hooks } = await loadPlugin(tempRoot(), { compactPreserve: false, pinFirstUser: false })
+    const ev: any = { sessionID: "sOff", system: [{ type: "text", text: "bawaan" }] }
+    await hooks.compaction(ev)
+    assert.equal(ev.system.length, 1)
+    const post: any = {
+      sessionID: "sOff",
+      tools: {},
+      system: [],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Tolong kerjakan migrasi database produksi minggu ini tanpa downtime sama sekali" }] },
+        { role: "user", content: [{ type: "text", text: "## Objective\nringkasan" }] },
+      ],
+    }
+    await hooks.context(post)
+    assert.equal(post.system.some((s: any) => typeof s?.text === "string" && s.text.includes("migrasi database")), false)
+  })
+
   test("memory_budget: breakdown messages/system/tools konsisten dengan total", async () => {
     const { hooks, call } = await loadPlugin(tempRoot(), { budgetTokens: 100000 })
     const ev: any = {

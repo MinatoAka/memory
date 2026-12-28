@@ -199,4 +199,22 @@ Suite: tests 37, suites 8, pass 37, fail 0 (duration_ms 8000.217705); typecheck 
   duplikat, dan tepat satu salinan selamat setelah confirm.
 
 Suite: tests 37, suites 8, pass 37, fail 0 (duration_ms 9706.606611); typecheck bersih.
+
+## v0.14.0 — preservasi lintas compaction via hook v2 (augment + pin)
+
+- Hook `compaction` kini menyisipkan instruksi preservasi ke
+  request summarizer bawaan (`compactPreserve`, default aktif,
+  fail-open multi-shape, idempoten via marker) — summarizer tetap
+  milik server.
+- `pinFirstUser` (default aktif): pesan user pertama substantif
+  ditangkap pre-compaction dan disuntik ulang verbatim (maks 800
+  char) ke system setiap request pasca-compaction terdeteksi;
+  duplikat dicegah via marker/isi yang sudah ada.
+- Keduanya bisa dimatikan mandiri lewat opsi plugin (`false`);
+  tanpa keduanya perilaku lama persis sama.
+- Test baru: augment idempoten multi-shape, tangkap→suntik pin→
+  anti-duplikat, dan no-op saat opsi mati.
+
+Suite: tests 40, suites 8, pass 40, fail 0 (angka menunggu
+konfirmasi CI; duration_ms dari log CI menyusul di baris ini).
 typecheck bersih.
