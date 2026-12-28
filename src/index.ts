@@ -78,7 +78,7 @@ export const PIN_FIRST_USER_MAX_CHARS = 800
 const PIN_MARKER = "[memory:pinned-first-user]"
 const COMPACT_PRESERVE_MARKER = "[memory:preserve-requirements]"
 
-const COMPACT_PRESERVE_TEXT = `${COMPACT_PRESERVE_MARKER} Preservation requirements for this compaction summary: keep the user's original instructions, constraints, and decisions verbatim where wording matters; keep exact file paths, names/keys, numbers, dates, and commitments; distinguish done vs planned vs uncertain; never invent facts or completions. Be as concise as possible while preserving the above — prefer a structured, shorter summary over a long narrative.`
+const COMPACT_PRESERVE_TEXT = `${COMPACT_PRESERVE_MARKER} Preservation requirements for this compaction summary: keep the user's original instructions, constraints, and decisions verbatim where wording matters; keep exact file paths, names/keys, numbers, dates, and commitments; distinguish done vs planned vs uncertain; never invent facts or completions. Hard limit: keep the ENTIRE summary at or under 2500 characters total. Cut detail ruthlessly — durable detail lives in external memory and git history, not in this summary; when in doubt, drop narrative and keep only objective, requirements, decisions, files, and next moves.`
 
 function collectTextLocal(value: unknown, depth = 0): string {
   if (depth > 4 || value === null || value === undefined) return ""
