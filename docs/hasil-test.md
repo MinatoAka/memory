@@ -215,6 +215,6 @@ Suite: tests 37, suites 8, pass 37, fail 0 (duration_ms 9706.606611); typecheck 
 - Test baru: augment idempoten multi-shape, tangkap→suntik pin→
   anti-duplikat, dan no-op saat opsi mati.
 
-Suite: tests 40, suites 8, pass 40, fail 0 (angka menunggu
-konfirmasi CI; duration_ms dari log CI menyusul di baris ini).
+Suite: tests 40, suites 8, pass 40, fail 0 (duration_ms 1100.234255
+dari log CI run 52226337909); typecheck bersih.
 typecheck bersih.
