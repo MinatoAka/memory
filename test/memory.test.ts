@@ -90,7 +90,7 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
 }
 
 describe("wiring + auto on/off", () => {
-  test("sebelas tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
+  test("dua belas tool memory_* terdaftar; default plugin on, forceOn off, budget default 120000", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     assert.equal(resolveOptions({}).budgetTokens, 120000)
@@ -104,6 +104,7 @@ describe("wiring + auto on/off", () => {
         "memory_context",
         "memory_db_inspect",
         "memory_handoff",
+        "memory_health",
         "memory_maintenance",
         "memory_prune",
         "memory_recall",
@@ -300,7 +301,7 @@ describe("wiring + auto on/off", () => {
     const root = tempRoot()
     const { hooks, call } = await loadPlugin(root)
     await call("memory_record", { key: "db-choice", content: "Postgres dipilih karena JSONB untuk metadata plugin." })
-    await call("memory_handoff", { goal: "Selesaikan plugin memory", next: ["tulis docs"], pitfalls: ["cache modul basi"] })
+    await call("memory_handoff", { goal: "Selesaikan plugin memory", done: ["record/recall jalan"], decisions: ["bank JSONL teks biasa"], next: ["tulis docs"], pitfalls: ["cache modul basi"] })
     const mk = (sessionID: string, text: string) => ({
       sessionID,
       system: [] as any[],
@@ -495,6 +496,19 @@ describe("record + recall", () => {
     assert.equal(loadEntries(root).length, 1)
   })
 
+  test("record identik adalah no-op idempoten (anti-loop): file tidak berubah, unchanged:true", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const body = { key: "db-choice", content: "Postgres dipilih karena JSONB-nya kepakai untuk metadata plugin.", tags: ["database"] }
+    const a = await call("memory_record", body)
+    assert.equal(a.ok, true, JSON.stringify(a))
+    const before = fs.readFileSync(path.join(root, ".agent-memory/memories.jsonl"), "utf8")
+    const b = await call("memory_record", body)
+    assert.deepEqual(b, { ok: true, key: "db-choice", scope: "project", replaced: false, unchanged: true, total: 1 })
+    const after = fs.readFileSync(path.join(root, ".agent-memory/memories.jsonl"), "utf8")
+    assert.equal(after, before)
+  })
+
   test("record menolak konten pendek, key tidak valid, dan yang terlihat seperti secret (tanpa membocorkan nilai)", async () => {
     const { call } = await loadPlugin(tempRoot())
     assert.equal((await call("memory_record", { key: "x", content: "pendek" })).ok, false)
@@ -660,6 +674,51 @@ describe("handoff + context pack", () => {
     const pack = await call("memory_context", { query: "deploy staging" })
     assert.equal(pack.has_handoff, false)
     assert.equal(pack.memories, 1)
+  })
+
+  test("handoff tanpa bagian wajib ditolak di sumber dengan nama bagiannya (anti-lanjut ke doctor)", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const bad = await call("memory_handoff", {
+      goal: "Selesaikan fitur audit lalu rilis",
+      done: ["audit selesai"],
+    })
+    assert.equal(bad.ok, false)
+    assert.match(bad.error, /decisions, next/)
+    const pack = await call("memory_context", { query: "audit" })
+    assert.equal(pack.has_handoff, false)
+  })
+})
+
+describe("memory_health (sekali-scan, read-only)", () => {
+  test("bank bersih: ok tanpa isu", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "satu", content: "Fakta pertama yang cukup panjang untuk disimpan." })
+    const h = await call("memory_health", {})
+    assert.equal(h.ok, true, JSON.stringify(h))
+    assert.deepEqual(h.issues, [])
+    assert.equal(h.handoff.present, false)
+  })
+
+  test("duplikat + baris korup + handoff tak lengkap terdeteksi dalam satu laporan", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    await call("memory_record", { key: "isi-a", content: "Konten sama persis untuk dua kunci berbeda di bank ini." })
+    await call("memory_record", { key: "isi-b", content: "Konten sama persis untuk dua kunci berbeda di bank ini." })
+    const bankFile = path.join(root, ".agent-memory/memories.jsonl")
+    fs.appendFileSync(bankFile, "{baris korup bukan json\n")
+    fs.writeFileSync(
+      path.join(root, ".agent-memory/handoff.json"),
+      JSON.stringify({ goal: "tujuan sesi uji kesehatan", done: ["x"], decisions: [], files: [], next: ["y"], pitfalls: [], savedAt: new Date().toISOString() }),
+    )
+    const h = await call("memory_health", {})
+    assert.equal(h.ok, false, JSON.stringify(h))
+    const joined = h.issues.join(" | ")
+    assert.match(joined, /baris korup/)
+    assert.match(joined, /duplikat persis/)
+    assert.match(joined, /handoff\.json tanpa bagian wajib: decisions/)
+    assert.deepEqual(h.handoff.missing, ["decisions"])
   })
 })
 

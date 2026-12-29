@@ -21,6 +21,7 @@ import {
   staleSourcesFor,
   contentHashOf,
   saveHandoff,
+  storeDirFor,
   type Handoff,
   type MemoryEntry,
   type MemoryScope,
@@ -768,10 +769,23 @@ finally:
           .filter((s) => s && s.length <= 300),
       ),
     ].slice(0, 20)
+    const tags = strList(input?.tags, 10, 40).map((t) => t.toLowerCase())
+    // Idempoten anti-loop: konten+tags+sources identik dengan entri yang
+    // ada -> no-op tanpa menulis ulang (updatedAt tidak bergerak, file
+    // tidak berubah). Model tidak bisa terjebak record->recall->record
+    // yang sama berulang kali membakar write yang sama.
+    if (
+      existing &&
+      (existing.content_hash ?? contentHashOf(existing.content)) === contentHashOf(content) &&
+      JSON.stringify(tags) === JSON.stringify(existing.tags ?? []) &&
+      JSON.stringify(sources) === JSON.stringify(existing.sources ?? [])
+    ) {
+      return jsonResult({ ok: true, key, scope, replaced: false, unchanged: true, total: entries.length })
+    }
     const entry: MemoryEntry = {
       key,
       content,
-      tags: strList(input?.tags, 10, 40).map((t) => t.toLowerCase()),
+      tags,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       uses: existing?.uses ?? 0,
@@ -849,6 +863,18 @@ finally:
       next: strList(input?.next),
       pitfalls: strList(input?.pitfalls),
       savedAt: new Date().toISOString(),
+    }
+    // Validasi kelengkapan di sumber (sekali jalan, tanpa retry): handoff
+    // tanpa done/decisions/next adalah penyebab utama handoff tak berguna
+    // yang baru terdeteksi sesudahnya oleh doctor (REV-DOC-009). Satu item
+    // pun cukup untuk tiap bagian; pesan error menyebut yang kosong.
+    const missingHandoff = (["done", "decisions", "next"] as const).filter((f) => data[f].length === 0)
+    if (missingHandoff.length) {
+      return jsonResult({
+        ok: false,
+        saved_at: "",
+        error: `handoff tidak lengkap — bagian wajib yang kosong: ${missingHandoff.join(", ")}. Isi satu item pun cukup (mis. next: "tidak ada — selesai"), lalu tulis ulang sekali.`,
+      })
     }
     const secretType = looksLikeSecret(
       [data.goal, ...data.done, ...data.decisions, ...data.files, ...data.next, ...data.pitfalls].join("\n"),
@@ -1056,7 +1082,68 @@ finally:
     return jsonResult({ ok: true, blocks_enabled: options.blocks, text: text || "", chars: text.length })
   }
 
-  return { record, recall, handoff, context: contextPack, budget, prune, storage: storageTool, maintenance: maintenanceTool, dbInspect: dbInspectTool, catalog: catalogTool, blocks: blocksTool }
+  // Health bank sekali-scan, read-only, bounded: duplikat persis,
+  // key kontradiktif, baris korup, sumber basi (scope proyek), dan
+  // kelengkapan handoff. Satu panggilan = satu laporan selesai;
+  // tidak ada write/retry/loop — perbaikan lewat record/prune biasa.
+  const health = async (input: any) => {
+    void input
+    const issues: string[] = []
+    const banks: Array<Record<string, unknown>> = []
+    for (const scope of ["project", "global"] as MemoryScope[]) {
+      const entries = loadEntriesFor(root, scope)
+      let corrupt = 0
+      let truncated = false
+      try {
+        const text = fs.readFileSync(path.join(storeDirFor(root, scope), "memories.jsonl"), "utf8")
+        truncated = text.length > 8_000_000
+        const scan = truncated ? text.slice(0, 8_000_000) : text
+        for (const line of scan.split("\n")) {
+          const t = line.trim()
+          if (!t) continue
+          try {
+            const p = JSON.parse(t)
+            if (!p || typeof p.key !== "string" || typeof p.content !== "string") corrupt++
+          } catch {
+            corrupt++
+          }
+        }
+      } catch {}
+      const byHash = new Map<string, Set<string>>()
+      const byKey = new Map<string, Set<string>>()
+      for (const e of entries) {
+        const h = e.content_hash ?? contentHashOf(e.content)
+        const hs = byHash.get(h) ?? new Set<string>()
+        hs.add(e.key)
+        byHash.set(h, hs)
+        const ks = byKey.get(e.key) ?? new Set<string>()
+        ks.add(h)
+        byKey.set(e.key, ks)
+      }
+      const duplicateGroups = [...byHash.values()].filter((s) => s.size > 1).length
+      const contradictoryKeys = [...byKey.values()].filter((s) => s.size > 1).length
+      const redundantLines = entries.length - byKey.size
+      const staleEntries = scope === "project" ? entries.filter((e) => (e.sources?.length ?? 0) > 0 && staleSourcesFor(e, root).length > 0).length : 0
+      banks.push({ scope, entries: entries.length, corrupt_lines: corrupt, duplicate_groups: duplicateGroups, contradictory_keys: contradictoryKeys, redundant_lines: redundantLines, stale_entries: staleEntries, truncated })
+      if (corrupt > 0) issues.push(`${scope}: ${corrupt} baris korup di memories.jsonl`)
+      if (duplicateGroups > 0) issues.push(`${scope}: ${duplicateGroups} kelompok konten duplikat persis lintas key (prune untuk dedupe)`)
+      if (contradictoryKeys > 0) issues.push(`${scope}: ${contradictoryKeys} key berkonten berbeda (kontradiktif — tulis ulang lewat record)`)
+      if (staleEntries > 0) issues.push(`${scope}: ${staleEntries} entri bersumber basi (file sumber berubah sejak direkam)`)
+    }
+    const handoffData = loadHandoff(root)
+    const handoffMissing = handoffData
+      ? (["done", "decisions", "next"] as const).filter((f) => !Array.isArray(handoffData[f]) || handoffData[f].length === 0)
+      : []
+    if (handoffData && handoffMissing.length) issues.push(`handoff.json tanpa bagian wajib: ${handoffMissing.join(", ")}`)
+    return jsonResult({
+      ok: issues.length === 0,
+      banks,
+      handoff: { present: !!handoffData, missing: handoffMissing },
+      issues,
+    })
+  }
+
+  return { record, recall, handoff, context: contextPack, budget, prune, health, storage: storageTool, maintenance: maintenanceTool, dbInspect: dbInspectTool, catalog: catalogTool, blocks: blocksTool }
 }
 
 export default Plugin.define({
@@ -1520,6 +1607,25 @@ export default Plugin.define({
         },
         options: { namespace: "memory", codemode: true },
         execute: tools.blocks,
+      })
+      editor.add({
+        name: "health",
+        description:
+          "One-shot read-only health report for the memory banks (project + global): entry counts, corrupt JSONL lines, exact-duplicate content groups, contradictory duplicate keys, stale-source entries (project scope), and handoff completeness. Bounded single pass, writes nothing, retries nothing — fixes go through the normal record/prune tools afterwards.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            banks: { type: "array", items: { type: "object", additionalProperties: true } },
+            handoff: { type: "object", additionalProperties: true },
+            issues: { type: "array", items: { type: "string" } },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "memory", codemode: true },
+        execute: tools.health,
       })
       editor.add({
         name: "storage",

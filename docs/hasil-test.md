@@ -218,3 +218,29 @@ Suite: tests 37, suites 8, pass 37, fail 0 (duration_ms 9706.606611); typecheck 
 Suite: tests 40, suites 8, pass 40, fail 0 (duration_ms 1100.234255
 dari log CI run 52226337909); typecheck bersih.
 typecheck bersih.
+
+## v0.15.0 — penguatan anti-loop: validasi handoff, record idempoten, memory_health
+
+- **Handoff divalidasi di sumber**: `memory_handoff` menolak
+  handoff tanpa `done`/`decisions`/`next` (satu item pun cukup;
+  pesan error menyebut bagian yang kosong). Sekali jalan tanpa
+  retry — penyebab handoff tak lengkap yang dulu baru tertangkap
+  doctor (REV-DOC-009) kini gagal sejak ditulis.
+- **Record idempoten**: konten+tags+sources identik dengan entri
+  yang ada menghasilkan no-op (`unchanged: true`) tanpa menulis
+  ulang file — menutup loop record→recall→record. Konten berubah
+  tetap jalur replace biasa.
+- **Tool baru `memory_health`**: laporan sekali-scan read-only per
+  bank (proyek+global) — baris korup, kelompok duplikat persis,
+  key kontradiktif, entri bersumber basi (proyek), kelengkapan
+  handoff. Bounded (pindai mentah maks 8 jt char, ditandai
+  truncated), tanpa write/retry: perbaikan lewat record/prune
+  biasa. Tool terdaftar kini 12.
+- Test baru (4): no-op idempoten (file identik byte-per-byte),
+  handoff tak lengkap ditolak bernama bagian, health bank bersih,
+  health mendeteksi duplikat+korup+handoff tak lengkap dalam satu
+  laporan. Fixture lama (auto-recall, daftar tool) disesuaikan ke
+  kontrak baru.
+
+Suite: tests 44, suites 9, pass 44, fail 0 (duration_ms
+8785.892653 lokal, log suite penuh); typecheck bersih.
